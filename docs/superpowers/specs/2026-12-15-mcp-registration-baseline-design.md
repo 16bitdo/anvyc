@@ -1,7 +1,7 @@
 # 로컬 MCP 등록 기준값과 Vanta 접근 경로 점검 설계
 
 - **날짜**: 2026-12-15
-- **상태**: 설계 승인됨 (2026-12-16) — 검토자 확인 반영(D11–D17), D18 사용자 결정(A, 12-16)과 그 세부(D19–D21), 머신별 배포 순서(§12.1) 포함. 2026-12-22 main 실측 검증에서 나온 보정 반영(D22·D23, §2·§5.2·§5.4·§5.7·§6–§10·§13)
+- **상태**: 설계 승인됨 (2026-12-16) — 검토자 확인 반영(D11–D17), D18 사용자 결정(A, 12-16)과 그 세부(D19–D21), 머신별 배포 순서(§12.1) 포함. 2026-12-22 main 실측 검증에서 나온 보정 반영(D22·D23, §2·§5.2·§5.4·§5.7·§6–§10·§13)과 `/mcp` 끔 기록의 비교 단위 보정(D24, §5.1·§5.2·§5.4·§5.6·§9·§10)
 - **프로젝트**: anvyc (L2-environment)
 - **근거**: Vanta 접근 정책(§1)에 따른 로컬 MCP 재활성화 탐지·회귀 시험 요구 중 anvyc 몫
 - **관련 코드**: `core/doctor.py`(`_REGISTRY`) · `checks/base.py`(`CheckContext`·`Severity`) · `core/config.py`(`DoctorConfig`·`load_config`·`build_check_context`·`_deep_merge`) · `core/mcp_setup.py`(원자적 쓰기 패턴) · `checks/hook_integrity.py`(`discover_claude_settings`) · `core/identity_cache.py`(`ANVYC_CACHE_DIR` 관례) · `cli.py`(`mcp_app`)
@@ -97,6 +97,7 @@
 | D21 | 승인 예외는 기준값에 확인 기록된 것만 적용한다. 새 예외와 고친 예외(만료일 연장 포함)는 기록 명령의 사람 확인(D19)을 거쳐야 효력이 생기고, 지운 예외는 확인 없이 빠진다 | 내 판단(A 세부) — 예외 추가가 흡수 경로로 남지 않게 |
 | D22 | 프로젝트 `.claude/settings.json`·`.claude/settings.local.json` 의 `deniedMcpServers` 는 차단으로 세지 않는다. 관리형 설정과 프로필 `settings.json` 의 차단만 센다 | 사용자 (12-22) — 공식 문서의 평가 단계와 설정 참조는 관리형·사용자 설정(과 `--settings` 플래그)의 차단만 적고, 한 표만 모든 범위라고 적는다. 세었는데 실제로는 안 막히면 켜진 서버를 숨기므로 세지 않는 쪽이 안전하다 |
 | D23 | 승인 예외를 담은 홈 설정이 있는데 못 읽으면(문법 오류·권한) 예외를 하나도 적용하지 않고 INFO 로 알린다. 기록 명령은 원본을 못 읽을 때와 같이 거부한다(종료 코드 2) | 알림은 사용자 (12-22), 기록 거부는 내 판단 — 기존 YAML 읽기 함수는 오류를 빈 설정으로 바꿔, 승인한 예외가 이유 없이 사라진 것처럼 보인다. 그 상태로 기록하면 예외의 확인 기록까지 지워진다 |
+| D24 | `/mcp` 끔 기록(`disabled_in`)은 저장소로 묶지 않는다(D12 의 예외). `.claude.json` 에 적힌 프로젝트 경로 그대로 적고 경로끼리 비교한다 | 내 제안, 사용자 승인 (12-22) — 저장소로 묶으면 끔 기록이 있는 worktree 를 지웠을 때 다시 켠 것으로 오판한다. 반대로 같은 저장소의 다른 경로에 끔 기록이 남아 있으면 실제로 다시 켠 것을 놓친다. Claude Code 2.1.63 부터는 worktree 가 저장소의 프로젝트 설정을 함께 쓰므로, 주로 옛 버전이 남긴 worktree 항목이 있을 때 생긴다 |
 
 ## 4. 접근 방식 (검토한 것)
 
@@ -141,7 +142,7 @@ src/anvyc/cli.py                             # @mcp_app.command("baseline") + �
 | `script` | 실행 스크립트의 `{sha256, op_calls}` 또는 `missing`/`unreadable`/없음(§5.3) | ○ |
 | `op_dependent` | `command` 이름이 `op`, 또는 `env_op_refs`·`args_op_refs`>0, 또는 `args_op_call`, 또는 `script.op_calls`>0 | ○ |
 | `vanta_related` | 이름·command·args·env 키 이름·`url_host` 중 하나에 `vanta` 가 단어로 있음 — 대소문자 무시, 앞뒤가 영문자가 아님(`(?<![a-z])vanta(?![a-z])`). `VANTA_REGION`·`start-vanta-mcp.sh`·`api.vanta.com` 은 일치, `vantage`·`advantage` 는 불일치(D16) | ○ |
-| `state` · `blocked_by` · `disabled_in` | 실효 상태(§5.4). `blocked_by` 는 맞은 사유 전부(정렬, D14). `disabled_in` 은 프로젝트 식별자 목록 | ○ |
+| `state` · `blocked_by` · `disabled_in` | 실효 상태(§5.4). `blocked_by` 는 맞은 사유 전부(정렬, D14). `disabled_in` 은 `/mcp` 끔 기록이 있는 프로젝트 경로 목록(정렬, D24) | ○ |
 | `launch_fps` | 실행 정보 지문(`command`/`command_hash`·`args_hash`·`transport`·`url_host`·`script`)의 집합. 같은 저장소의 worktree 마다 `.mcp.json` 이 다를 수 있어 집합으로 둔다 | ○ |
 | `source` | 등록을 읽은 파일 경로 | ○ |
 
@@ -161,7 +162,7 @@ args·env 값은 메모리에서 판정(`op` 의존·`vanta` 여부·해시)에�
 - **관리형 설정**: `managed-settings.json` 을 먼저 읽고 `managed-settings.d/*.json` 을 파일 이름 순서로 합친다. 숨김 파일과 `.json` 이 아닌 파일은 무시한다. 합치는 규칙은 공식 문서(managed-settings)를 따른다. 목록은 이어 붙여 중복을 없애고, 중첩 블록은 키별로 합치고, 그 밖의 값은 뒤 파일이 대신한다.
 - **차단 목록**: `deniedMcpServers` 는 관리형 설정과 프로필 `settings.json` 에서만 모은다. 프로젝트 `.claude/settings.json`·`.claude/settings.local.json` 의 차단은 세지 않는다(D22).
 - **허용 목록**: `allowedMcpServers` 는 관리형 설정·프로필 `settings.json`·프로젝트 설정을 모두 합친다(문서: "Allowlist entries from every settings scope combine"). 프로젝트 설정의 목록은 그 프로젝트의 local·project 항목 판정에만 쓴다.
-- **프로젝트별 끔**: `.claude.json` 의 `projects[<경로>].disabledMcpServers`(문서: `/mcp` 토글 기록, user·plugin·claude.ai 이름). `enabledMcpServers` 는 기본 꺼짐 내장 서버용이라 무시한다.
+- **프로젝트별 끔**: `.claude.json` 의 `projects[<경로>].disabledMcpServers`(문서: `/mcp` 토글 기록, user·plugin·claude.ai 이름). `enabledMcpServers` 는 기본 꺼짐 내장 서버용이라 무시한다. Claude Code 2.1.63 부터 같은 저장소의 worktree 는 프로젝트 설정을 함께 쓴다(변경 이력). 그래서 worktree 경로의 항목은 주로 옛 버전이 남긴 것이지만, 있으면 경로마다 따로 읽는다(D24).
 - **`.mcp.json` 승인**: `enabledMcpjsonServers`·`disabledMcpjsonServers`·`enableAllProjectMcpServers` 를 프로필 `settings.json`, 프로젝트 `.claude/settings.json`·`.claude/settings.local.json`, 그리고 `.claude.json` 의 `projects[<경로>]` 안 같은 이름 키(실측된 옛 저장 위치)에서 모두 읽는다. 거절이 승인보다 우선한다(문서).
 - **Vanta 플러그인**: 프로필 `settings.json`·관리형 설정·알려진 프로젝트 `.claude/settings*.json` 의 `enabledPlugins`.
 
@@ -208,7 +209,7 @@ args·env 값은 메모리에서 판정(`op` 의존·`vanta` 여부·해시)에�
 2. 합친 허용 목록이 있고 맞지 않으면 `blocked`(`allowlist`). 문서 규칙을 따른다: 목록에 `serverCommand` 항목이 하나라도 있으면 stdio 는 `serverCommand` 로만, `serverUrl` 항목이 하나라도 있으면 원격은 `serverUrl` 로만 통과한다. 빈 목록은 전부 막는다. 차단이 허용보다 우선한다.
 3. project 범위는 `disabledMcpjsonServers` 에 있으면 `rejected`, `enabledMcpjsonServers` 에 있거나 `enableAllProjectMcpServers: true` 면 `active`, 아니면 `pending`.
 4. local 범위는 자기 프로젝트의 `disabledMcpServers` 에 있으면 `disabled`.
-5. 그 밖은 `active`. user 범위는 `disabledMcpServers` 에 이름이 있는 프로젝트의 식별자를 `disabled_in` 에 정렬해 적는다. 상태는 `active` 로 둔다 — 다른 프로젝트(새 프로젝트 포함)에서는 켜지기 때문이다.
+5. 그 밖은 `active`. user 범위는 `disabledMcpServers` 에 이름이 있는 프로젝트의 경로를 `disabled_in` 에 정렬해 적는다(저장소로 묶지 않음, D24). 상태는 `active` 로 둔다 — 다른 프로젝트(새 프로젝트 포함)에서는 켜지기 때문이다.
 
 **Codex**·**Cursor**·**Desktop** 은 §5.2 의 규칙.
 
@@ -247,7 +248,7 @@ args·env 값은 메모리에서 판정(`op` 의존·`vanta` 여부·해시)에�
 | 새 등록 | 현재에만 있음 |
 | 최초 발견(미확인) | 기준값을 못 읽어 빈 기준값과 비교할 때의 현재 항목 전부(D20). "새 등록" 과 같은 수준 규칙을 쓰고 이름으로만 구분한다 |
 | 사라짐 | 기준값에만 있음 |
-| 켜짐 방향 변화 | `state` 순위가 오름. 또는 `disabled_in` 에서 프로젝트가 빠졌는데, 그 프로젝트가 `.claude.json` 의 `projects` 에 아직 있고 그 항목의 `disabledMcpServers` 에서 이름만 빠진 경우. 프로젝트 항목·폴더가 통째로 사라진 것은 정리이지 변화가 아니다 |
+| 켜짐 방향 변화 | `state` 순위가 오름. 또는 `disabled_in` 에서 경로가 빠졌는데, 그 경로가 `.claude.json` 의 `projects` 에 아직 있고 그 항목의 `disabledMcpServers` 에서 이름만 빠진 경우(경로끼리 비교, D24). 그 경로의 항목·폴더가 통째로 사라진 것은 정리이지 변화가 아니다. 같은 저장소의 다른 경로가 남아 있어도 마찬가지다 |
 | 차단 겹 줄어듦 | `state` 는 여전히 꺼짐 계열인데 `blocked_by` 에서 사유가 빠짐(D14) |
 | 실행 정보 변경 | `launch_fps` 에 기준값에 없던 지문이 생김. 지문이 빠지기만 한 것(worktree 삭제 등)은 보고하지 않는다 |
 | `op` 의존 추가 | 기준값 `op_dependent=false` → 현재 `true` |
@@ -363,7 +364,7 @@ doctor:
 - 상태를 정하는 파일을 다시 읽어도 못 읽으면 §5.4 표의 범위가 `unreadable` 이 된다(D11).
 - 기준값 파일을 못 읽는 것은 설정 파일과 달리 판정 보류(D11)가 아니라 빈 기준값 비교(D20)다. 기준값은 에이전트가 지우거나 망가뜨릴 수 있는 anvyc 자신의 파일이라서, 못 읽을 때 경고가 줄어드는 쪽으로 기울면 안 된다.
 - 홈 밖·macOS 보호 폴더 아래 프로젝트는 열지 않는다(D17). doctor 가 OS 권한 확인 창을 부르지 않게 하기 위해서다. 이 판정은 경로 문자열로만 한다.
-- worktree 를 만들거나 지워도 결과가 바뀌지 않아야 한다(D12). 프로젝트 식별자를 못 구하면 경로 자체를 쓴다.
+- worktree 를 만들거나 지워도 결과가 바뀌지 않아야 한다(D12). 프로젝트 식별자를 못 구하면 경로 자체를 쓴다. `/mcp` 끔 기록은 식별자가 아니라 경로로 비교해야 이 성질이 지켜진다(D24).
 - 이름 비교는 문자열 그대로, `vanta` 판정만 소문자로 비교한다.
 - 시간은 UTC ISO8601 이다.
 - 성능 목표: doctor 실행 시간 증가 200ms 이하(`.claude.json` 4개 약 0.9MB 파싱 + 알려진 프로젝트 stat).
@@ -384,13 +385,14 @@ doctor:
 10. **CLI 통합**(가짜 HOME): `anvyc mcp baseline`·`--apply`·`--json`.
 11. **검토 반영 판정**:
     - D11: 프로필 `settings.json` 을 못 읽으면 그 프로필 항목이 `unreadable` 이 되고, Vanta 항목도 WARNING 이 아니라 INFO "미확인" 이다. 한 번 다시 읽어 성공하면 정상 판정이다.
-    - D12: `.mcp.json` 이 있는 저장소에 worktree 를 추가·삭제해도 결과가 0건이다. worktree 브랜치의 `.mcp.json` 이 `op` 의존 서버의 명령을 바꾸면 실행 정보 변경(WARNING)이다. 폴더가 사라진 프로젝트는 `disabled_in` 변화로 보고하지 않는다.
+    - D12: `.mcp.json` 이 있는 저장소에 worktree 를 추가·삭제해도 결과가 0건이다. worktree 브랜치의 `.mcp.json` 이 `op` 의존 서버의 명령을 바꾸면 실행 정보 변경(WARNING)이다.
     - D13: 작업 폴더의 `anvyc.yaml` 에 든 예외는 적용되지 않고 INFO "무시함" 이 나온다. 홈 설정의 예외는 작업 폴더와 무관하게 적용된다.
     - D14: 이름·명령 두 겹 중 하나를 지우면 drift INFO + vanta INFO "한 겹" 이다. 둘 다 지우면 WARNING 이다.
     - D15: 공식 플러그인 예외가 만료돼도 WARNING 이 아니라 INFO(원래 수준) + 정리 안내 INFO 다. 로컬 Vanta 예외가 만료되면 WARNING 이다.
     - D16: 이름·args·env 키·호스트에 `vantage`·`advantage` 가 있는 서버는 대상이 아니다. `VANTA_REGION`·`api.vanta.com` 은 대상이다.
     - D17: 보호 폴더·홈 밖 경로에 대해 `os.stat`·`open` 이 호출되지 않는다(monkeypatch 로 확인). 미리보기에는 건너뛴 경로가 보인다.
     - D23: 홈 설정 YAML 이 깨지면 확인된 예외가 있어도 적용되지 않고 INFO 1건이 나온다. `--apply` 는 종료 코드 2 이고 기준값은 그대로다. `--allow-partial` 이면 기록하되 이전 `confirmed_exceptions` 가 남는다.
+    - D24: 끔 기록이 있는 worktree 를 지우면, 메인 클론이 남아 있어도 결과가 0건이다. 메인 클론과 worktree 에 모두 끔 기록이 있을 때 메인 클론에서만 다시 켜면 켜짐 방향 변화다. 끔 기록이 없는 worktree 가 새로 생겨도 결과가 0건이다.
 12. **사람 확인과 흡수 방지(D18–D21)**:
     - 주의 대상도 새 예외도 없으면 터미널이 아니어도 기록한다(첫 머신의 첫 기록 경로).
     - 주의 대상이 있으면: 표준 입력이 터미널이 아님 → 종료 코드 3 / D19 의 env 이름 각각 → 종료 코드 3 / 코드 틀림·EOF → 종료 코드 3 / 코드 맞음 → 기록. 거부된 경우 기준값·`.prev` 는 바이트 단위로 그대로다.

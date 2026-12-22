@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3.11+ (stdlib `tomllib`·`hmac`·`secrets`), Typer, Rich, PyYAML, pytest, ruff, mypy(strict)
 
-**Spec:** `docs/superpowers/specs/2026-12-15-mcp-registration-baseline-design.md`. 결정 번호 D1–D23·절 번호 §는 이 문서를 가리킨다.
+**Spec:** `docs/superpowers/specs/2026-12-15-mcp-registration-baseline-design.md`. 결정 번호 D1–D24·절 번호 §는 이 문서를 가리킨다.
 
 ## Global Constraints
 
@@ -117,7 +117,7 @@ anvyc 저장소는 공개라 설계·계획 문서의 내부 정보(머신 이�
   - `def make_entry_id(client: str, profile: str, scope: str, project_key: str | None, name: str) -> str` → `"{client}:{profile}:{scope}:{project_key or '-'}:{name}"`
   - `@dataclass(frozen=True) PluginFact(client: str, profile: str, plugin_id: str, enabled: bool, scope: str, project: str | None, source: str)`
   - `@dataclass(frozen=True) ReadFailure(path: str, role: str, entry_prefixes: tuple[str, ...])` — role ∈ `source`·`state`(수집기), `exceptions`(못 읽은 홈 설정, Task 12 의 기록 계획에서만)
-  - `@dataclass(frozen=True) Inventory(entries: tuple[McpEntry, ...], plugins: tuple[PluginFact, ...], failures: tuple[ReadFailure, ...], skipped_paths: tuple[str, ...], claude_project_keys: Mapping[str, frozenset[str]])`
+  - `@dataclass(frozen=True) Inventory(entries: tuple[McpEntry, ...], plugins: tuple[PluginFact, ...], failures: tuple[ReadFailure, ...], skipped_paths: tuple[str, ...], claude_project_paths: Mapping[str, frozenset[str]])` — `claude_project_paths` 는 프로필마다 아직 있는 프로젝트 경로 전부(Task 4 가 채우고 Task 8 이 쓴다)
 - Produces (`mcp_facts`):
   - `VANTA_RE`, `ARGS_OP_CALL_RE`, `SCRIPT_OP_CALL_RE`, `SIMPLE_COMMAND_RE = re.compile(r"[\w./~@+-]+")`, `INTERPRETERS = frozenset({"bash", "sh", "zsh", "python", "python3", "node"})`
   - `def is_vanta(text: str) -> bool`
@@ -386,7 +386,7 @@ def test_merge_tie_prefers_fewest_reasons():
     assert merge_by_project([two, one])[0].blocked_by == ("deny:name",)
 ```
 
-`entry(name, **kw) -> McpEntry` 는 `_mcp_env.py` 에 둔다(기본값: claude·profile `claude`·scope `project`·stdio·active, `entry_id` 는 `make_entry_id` 로 계산). `path=` 는 `project_paths=(path,)`, `fp=` 는 `launch_fps=(fp,)` 로 넣고, 나머지 키워드는 같은 이름의 필드로 넣는다.
+`entry(name, **kw) -> McpEntry` 는 `_mcp_env.py` 에 둔다(기본값: claude·profile `claude`·scope `project`·stdio·active, `entry_id` 는 `make_entry_id` 로 계산). `path=` 는 `project_paths=(path,)`, `fp=` 는 `launch_fps=(fp,)` 로 넣고, 나머지 키워드는 같은 이름의 필드로 넣는다. `make_worktree` 도 `_mcp_env.py` 에 둔다(Task 4 시험도 쓴다). 두 경로는 `fake_home` 이 돌려주는 `tmp_path / "home"` 아래에 만든다.
 
 - [ ] **Step 2: Run** `env -u FORCE_COLOR .venv/bin/pytest tests/unit/test_mcp_projects.py -q` → 새 시험 FAIL
 - [ ] **Step 3: Implement** `project_key`·`merge_by_project`(P11)
@@ -413,7 +413,8 @@ def test_merge_tie_prefers_fewest_reasons():
 - 실패 처리: 관리형 설정 파일(`managed-settings.json`·`managed-settings.d/*.json`)이 하나라도 실패 → 모든 Claude 항목 `UNREADABLE` + 실패한 파일마다 `ReadFailure(path, "state", ("claude:",))`. `managed-mcp.json` → `ReadFailure(path, "source", ("claude:-:managed:",))`. 프로필 `settings.json` → 그 프로필 항목 `UNREADABLE` + `("claude:{p}:",)`. `.claude.json` → 그 프로필 등록 없음 + `ReadFailure(path, "source", ("claude:{p}:",))`. 프로젝트 `.claude/settings*.json` → 그 프로젝트 local·project 항목 `UNREADABLE` + `ReadFailure(path, "state", ("claude:{p}:local:{k}:", "claude:{p}:project:{k}:"))`(user 항목은 영향 없음, P3). `.mcp.json` → `ReadFailure(path, "source", ("claude:{p}:project:{k}:",))`.
 - `projects` 의 경로마다: 건너뛰는 경로(D17)면 `skipped_paths` 에 넣고 식별자는 경로 그대로, local 등록만 목록에 넣는다(폴더를 열지 않음). 디스크에 없는 경로는 통째로 무시한다(local 등록도 넣지 않음 — worktree 삭제가 "새 등록" 을 만들지 않게, D12). 그 밖은 `project_key` 를 쓰고 `.claude/settings.json`·`.claude/settings.local.json`·`.mcp.json` 을 읽는다.
 - 차단·허용 목록: `merge_access_lists(managed=관리형, user=[프로필 settings], project=[그 프로젝트 settings 2개])`. user 항목은 `project=()` 로 판정한다.
-- `disabled_in`(user 항목): 디스크에 있거나 건너뛴 프로젝트 중 `disabledMcpServers` 에 이름이 있는 것의 식별자(정렬). 프로젝트 차단 목록은 반영하지 않는다(P3). `claude_project_keys[프로필]` = 같은 프로젝트들의 식별자.
+- `disabled_in`(user 항목): 디스크에 있거나 건너뛴 프로젝트 중 `disabledMcpServers` 에 이름이 있는 것의 경로(`projects` 의 키 그대로, 정렬). `project_key` 로 묶지 않는다(D24). 프로젝트 차단 목록은 반영하지 않는다(P3).
+- `claude_project_paths[프로필]` = 디스크에 있거나 건너뛴 프로젝트 경로 전부. 끔 기록이 없는 경로도 넣는다(다시 켠 경로를 Task 8 이 알아보는 근거).
 - `.mcp.json` 승인: `merge_approvals(프로필 settings, 프로젝트 settings 2개, .claude.json 의 projects[경로])`.
 - 관리형 서버: `managed-mcp.json` 의 `mcpServers` + 합친 관리형 설정의 `managedMcpServers`(이름→설정 매핑만) → `profile="-"`, scope `managed`, 관리형 목록만, `skip_allowlist=True`.
 - 플러그인: 프로필 settings(scope `user`)·관리형(`managed`, profile `-`)·프로젝트 settings(`project`, project=경로)의 `enabledPlugins` 중 키가 소문자로 `vanta@` 로 시작하는 것.
@@ -460,8 +461,20 @@ def test_managed_drop_ins_are_merged(tmp_path, monkeypatch):  # P6
     assert inv.failures == (ReadFailure(str(drop_in / "20-y.json"), "state", ("claude:",)),)
 
 def test_disabled_in_comes_from_toggle_only(tmp_path, monkeypatch): ...  # P3
-# projects[A].disabledMcpServers=["v"] → disabled_in == (keyA,), state ACTIVE
-# B/.claude/settings.json deniedMcpServers=[{"serverName":"v"}] → keyB 는 들어가지 않음
+# projects[A].disabledMcpServers=["v"] → disabled_in == (A 경로,), state ACTIVE
+# B/.claude/settings.json deniedMcpServers=[{"serverName":"v"}] → B 경로는 들어가지 않음
+
+def test_toggle_is_recorded_per_path(tmp_path, monkeypatch):  # D24
+    home = fake_home(tmp_path, monkeypatch); repo, wt = make_worktree(tmp_path)
+    claude_profile(home, settings={}, state={"mcpServers": {"v": {"command": "node"}},
+        "projects": {str(repo): {}, str(wt): {"disabledMcpServers": ["v"]}}})
+    inv = collect("s", paths=InventoryPaths.for_home(home), sleep=lambda _: None)
+    assert inv.entries[0].disabled_in == (str(wt),)
+    assert inv.claude_project_paths["claude"] == {str(repo), str(wt)}
+    shutil.rmtree(wt)
+    inv = collect("s", paths=InventoryPaths.for_home(home), sleep=lambda _: None)
+    assert inv.entries[0].disabled_in == ()
+    assert inv.claude_project_paths["claude"] == {str(repo)}
 
 def test_mcpjson_pending_rejected_active(tmp_path, monkeypatch): ...
 # 승인 키 없음 → PENDING / 프로젝트 .claude/settings.local.json disabledMcpjsonServers → REJECTED
@@ -762,8 +775,8 @@ def test_saved_file_has_no_secrets(tmp_path, monkeypatch): ...  # full_fixture �
 비교 규칙(§5.6, 설계 그대로):
 - 비교 대상 = 현재 항목 중 `UNREADABLE` 이 아닌 것. `baseline is None` 이면 전부 `FIRST_SEEN`, `first_seen=True`.
 - `REMOVED` 는 기준값에만 있고, 현재 `UNREADABLE` 항목 id 도 아니고, 어느 `ReadFailure.entry_prefixes` 로도 시작하지 않는 것.
-- `ENABLED` = 상태 순위 오름, 또는 `before.disabled_in − after.disabled_in` 중 `inv.claude_project_keys[after.profile]` 에 있는 것이 하나라도 있음.
-- `DISABLED` = 상태 순위 내림 또는 `disabled_in` 에 식별자가 늘어남(미리보기 전용).
+- `ENABLED` = 상태 순위 오름, 또는 `before.disabled_in − after.disabled_in` 중 `inv.claude_project_paths` 의 그 프로필 경로에 있는 것이 하나라도 있음. 경로끼리 비교하고 저장소로 묶지 않는다(D24).
+- `DISABLED` = 상태 순위 내림 또는 `disabled_in` 에 경로가 늘어남(미리보기 전용).
 - `BLOCK_REDUCED` = 전후 모두 꺼짐 계열이고 `blocked_by` 에서 사유가 빠짐. `LAUNCH_CHANGED` = `launch_fps` 에 새 지문. `OP_ADDED` = `op_dependent` False→True. `KEYS_CHANGED` = `env_keys`·`env_passthrough`·`header_keys` 중 하나가 다름.
 
 - [ ] **Step 1: Write the failing tests**
@@ -780,10 +793,18 @@ def test_new_entry_attention_rules(): ...
 # 새 op 의존 active → attention / 새 일반 → 아님 / 새 op 의존 blocked → 아님
 
 def test_enabled_four_paths(): ...
-# blocked→active(차단 삭제) · codex disabled→active · disabled_in 에서 아직 알려진 식별자 빠짐 · rejected→active
+# blocked→active(차단 삭제) · codex disabled→active · disabled_in 에서 아직 있는 경로가 빠짐 · rejected→active
 
-def test_disabled_in_cleanup_is_not_a_change(): ...
-# 빠진 식별자가 claude_project_keys 에 없으면 변화 없음
+@pytest.mark.parametrize(("before", "after", "known", "kinds"), [
+    (("/r", "/wt"), ("/wt",), {"/r", "/wt"}, [(ChangeKind.ENABLED,)]),  # 메인 클론에서만 다시 켬
+    (("/wt",), (), {"/r"}, []),                                        # worktree 삭제, 메인 클론은 남음
+    (("/r",), ("/r",), {"/r", "/wt"}, []),                             # 끔 기록 없는 worktree 가 생김
+])
+def test_disabled_in_is_compared_per_path(before, after, known, kinds):  # D24
+    base = baseline_of(entry("u", scope="user", disabled_in=before))
+    inv = inventory(entry("u", scope="user", disabled_in=after),
+                    claude_project_paths={"claude": frozenset(known)})
+    assert [c.kinds for c in diff_inventory(base, inv).changes] == kinds
 
 def test_launch_change_only_on_new_fingerprint(): ...
 def test_op_added_keys_changed_removed_block_reduced(): ...
