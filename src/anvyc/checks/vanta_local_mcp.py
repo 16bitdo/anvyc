@@ -5,11 +5,13 @@
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 
 from anvyc.checks.base import CheckContext, CheckResult, Severity
 from anvyc.core.mcp_exceptions import McpException, applicable_exception
 from anvyc.core.mcp_model import OFF_STATES, McpEntry, PluginFact, State
+from anvyc.core.mcp_projects import merge_by_project
 from anvyc.core.mcp_scan import McpScan, exception_notices, scan_for_doctor, scan_result
 
 SUGGEST_BLOCK = (
@@ -21,6 +23,17 @@ _POLICY = "Vanta 접근 정책: 접근 경로 아님, 켜려면 예외 승인"
 _REMOTE = ("http", "sse")
 
 
+def _by_reach(registrations: Iterable[McpEntry]) -> list[McpEntry]:
+    """Vanta 등록을 로컬과 원격으로 나눠 따로 합친다. entry_id 순이고 같은 id 면 로컬이 먼저다.
+
+    클론·worktree 를 한데 합치면 대표의 transport 만 남아 켜진 로컬이 원격 뒤에 가려진다.
+    """
+    vanta = [e for e in registrations if e.vanta_related]
+    local = merge_by_project(e for e in vanta if e.transport not in _REMOTE)
+    remote = merge_by_project(e for e in vanta if e.transport in _REMOTE)
+    return sorted([*local, *remote], key=lambda e: e.entry_id)
+
+
 def _approved(exception: McpException) -> str:
     return f"승인 예외(만료 {exception.expires_on.isoformat()})"
 
@@ -30,7 +43,7 @@ class VantaLocalMcpCheck:
 
     def run(self, ctx: CheckContext) -> list[CheckResult]:
         scan = scan_for_doctor(ctx)
-        vanta = [e for e in scan.inventory.entries if e.vanta_related]
+        vanta = _by_reach(scan.inventory.registrations)
         results = [r for e in vanta if (r := self._entry(scan, e)) is not None]
         results += self._plugins(scan)
         results += self._read_failures(scan, vanta)

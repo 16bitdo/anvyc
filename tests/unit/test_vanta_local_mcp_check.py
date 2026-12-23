@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -15,7 +17,7 @@ from anvyc.core.doctor import _REGISTRY, run_doctor
 from anvyc.core.mcp_baseline import BaselineLoad, BaselineStatus, baseline_path
 from anvyc.core.mcp_exceptions import ExceptionsLoad, load_exceptions
 from anvyc.core.mcp_inventory import InventoryPaths
-from anvyc.core.mcp_model import McpEntry, ReadFailure, State
+from anvyc.core.mcp_model import McpEntry, PluginFact, ReadFailure, State
 from anvyc.core.mcp_scan import McpScan, build_scan
 
 from ._mcp_env import (
@@ -31,6 +33,7 @@ from ._mcp_env import (
     fake_home,
     full_fixture,
     inventory,
+    make_worktree,
     record_baseline,
     run_drift,
     run_vanta,
@@ -514,6 +517,128 @@ def test_vanta_check_is_read_only_and_secret_free(
     assert any(r.severity is Severity.WARNING for r in results)
     text = json.dumps([r.to_dict() for r in results])
     assert PLANTED not in text and OP_REF not in text
+
+
+def _clones(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    main: Mapping[str, object],
+    linked: Mapping[str, object],
+    *,
+    approved: tuple[bool, bool] = (True, True),
+    settings: dict[str, Any] | None = None,
+    name: str = "vanta",
+) -> tuple[Path, Path]:
+    """메인 클론과 worktree 가 `.mcp.json` 의 같은 이름을 각자 정의한 홈. 두 `.mcp.json` 을 돌려준다."""
+    home = fake_home(tmp_path, monkeypatch)
+    folders = make_worktree(tmp_path)
+    files = []
+    projects: dict[str, object] = {}
+    for folder, raw, ok in zip(folders, (main, linked), approved, strict=True):
+        files.append(write_json(folder / ".mcp.json", {"mcpServers": {name: raw}}))
+        projects[str(folder)] = {"enabledMcpjsonServers": [name] if ok else []}
+    claude_profile(home, settings=settings or {}, state={"projects": projects})
+    return files[0], files[1]
+
+
+def _head(message: str) -> str:
+    """project key 는 임시 폴더 경로라 앞뒤만 비교한다."""
+    head, _, rest = message.partition("claude:claude:project:")
+    assert rest.endswith(":vanta")
+    return head
+
+
+@pytest.mark.parametrize("remote_is_main", [True, False])
+def test_local_behind_remote_clone_is_judged_apart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, remote_is_main: bool
+) -> None:
+    pair = (REMOTE, LOCAL) if remote_is_main else (LOCAL, REMOTE)
+    main_file, linked_file = _clones(tmp_path, monkeypatch, *pair)
+    results = run_vanta(tmp_path / "home", monkeypatch)
+    assert [(r.severity, _head(r.message)) for r in results] == [
+        (Severity.WARNING, "로컬 Vanta MCP 켜짐(active): "),
+        (Severity.INFO, POLICY),
+    ]
+    local_file, remote_file = (
+        (linked_file, main_file) if remote_is_main else (main_file, linked_file)
+    )
+    assert [r.location for r in results] == [local_file, remote_file]
+
+
+def test_pending_local_is_not_hidden_by_active_remote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clones(tmp_path, monkeypatch, REMOTE, LOCAL, approved=(True, False))
+    results = run_vanta(tmp_path / "home", monkeypatch)
+    assert [(r.severity, _head(r.message)) for r in results] == [
+        (Severity.WARNING, "로컬 Vanta MCP 켜짐(pending): "),
+        (Severity.INFO, POLICY),
+    ]
+
+
+def test_non_vanta_clone_does_not_open_a_blocked_local_vanta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clones(
+        tmp_path,
+        monkeypatch,
+        {"command": "node"},
+        LOCAL,
+        name="tool",
+        settings={"deniedMcpServers": [{"serverCommand": [SCRIPT]}]},
+    )
+    (r,) = run_vanta(tmp_path / "home", monkeypatch)
+    assert r.severity is Severity.INFO and r.message.startswith("차단이 한 겹만 남음: ")
+
+
+@pytest.mark.parametrize(
+    ("raw", "severity"), [(LOCAL, Severity.WARNING), (REMOTE, Severity.INFO)]
+)
+def test_same_vanta_in_both_clones_is_one_line(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    raw: Mapping[str, object],
+    severity: Severity,
+) -> None:
+    _clones(tmp_path, monkeypatch, raw, raw)
+    (r,) = run_vanta(tmp_path / "home", monkeypatch)
+    assert r.severity is severity
+
+
+def test_result_groups_keep_their_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = fake_home(tmp_path, monkeypatch)
+    write_exceptions(home, exception("vanta"))
+    loaded = load_exceptions(home=home, cwd=home)
+    server = entry("vanta", scope="user", vanta_related=True)
+    plugin = PluginFact(
+        client="claude",
+        profile="claude",
+        plugin_id=PLUGIN,
+        enabled=True,
+        scope="user",
+        project=None,
+        source="/p",
+    )
+    scan = McpScan(
+        load=BaselineLoad(BaselineStatus.ABSENT, None, home / "b"),
+        salt="s",
+        inventory=inventory(
+            server, plugins=(plugin,), failures=(ReadFailure("/f", "source", ()),)
+        ),
+        exceptions=replace(loaded, ignored_files=("/i",), unreadable_files=("/u",)),
+        today=date(2026, 12, 20),
+    )
+    results = run_vanta(home, monkeypatch, ctx=CheckContext(memo={"mcp_scan": scan}))
+    assert [r.message for r in results] == [
+        f"로컬 Vanta MCP 켜짐(active): {server.entry_id}",
+        f"{POLICY}플러그인 {PLUGIN} (claude)",
+        UNREAD,
+        f"{UNCONFIRMED}claude name=vanta (만료 2027-01-15)",
+        "작업 폴더 설정의 예외는 무시함: /i",
+        "홈 설정을 읽지 못해 예외를 적용하지 않음: /u",
+    ]
 
 
 def test_suggestion_avoids_forbidden_advice() -> None:

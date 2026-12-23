@@ -161,7 +161,12 @@ def test_machine_without_claude_is_empty(
 ) -> None:
     home = fake_home(tmp_path, monkeypatch)
     assert _collect(home) == Inventory(
-        entries=(), plugins=(), failures=(), skipped_paths=(), claude_project_paths={}
+        entries=(),
+        registrations=(),
+        plugins=(),
+        failures=(),
+        skipped_paths=(),
+        claude_project_paths={},
     )
 
 

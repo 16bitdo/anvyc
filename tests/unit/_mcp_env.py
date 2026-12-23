@@ -355,6 +355,7 @@ def inventory(*entries: McpEntry, **kw: Any) -> Inventory:
     """수집 결과. 읽기 실패와 프로젝트 경로는 kw 로 넣는다."""
     fields: dict[str, Any] = {
         "entries": entries,
+        "registrations": entries,
         "plugins": (),
         "failures": (),
         "skipped_paths": (),

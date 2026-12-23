@@ -85,6 +85,7 @@ def plugin_fact(**kw: Any) -> PluginFact:
 def inventory(*entries: Any) -> Inventory:
     return Inventory(
         entries=tuple(entries),
+        registrations=tuple(entries),
         plugins=(),
         failures=(),
         skipped_paths=(),

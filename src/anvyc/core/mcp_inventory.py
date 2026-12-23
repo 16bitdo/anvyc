@@ -147,6 +147,7 @@ class _Collector:
     def inventory(self) -> Inventory:
         return Inventory(
             entries=tuple(sorted(merge_by_project(self._entries), key=lambda e: e.entry_id)),
+            registrations=tuple(sorted(self._entries, key=lambda e: e.entry_id)),
             plugins=tuple(self._plugins),
             failures=self._files.failures(),
             skipped_paths=tuple(sorted(

@@ -302,6 +302,8 @@ class Inventory:
     """한 번의 수집 결과."""
 
     entries: tuple[McpEntry, ...]
+    # 합치기 전 등록. entries 는 대표 하나의 transport 만 남아 등록별 판정에 못 쓴다
+    registrations: tuple[McpEntry, ...]
     plugins: tuple[PluginFact, ...]
     failures: tuple[ReadFailure, ...]
     skipped_paths: tuple[str, ...]
