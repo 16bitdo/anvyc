@@ -78,6 +78,8 @@ class CheckContext:
     gh_owner_accounts: dict[str, str] = field(default_factory=dict)
     sops_identity_file: str | None = None
     sops_key_cmd: str | None = None
+    # 한 번의 실행에서 여러 check 가 함께 쓰는 읽기 결과. 실행마다 새 컨텍스트라 남지 않는다.
+    memo: dict[str, object] = field(default_factory=dict, repr=False, compare=False)
 
 
 class Check(Protocol):

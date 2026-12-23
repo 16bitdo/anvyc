@@ -9,12 +9,18 @@ import json
 import os
 import subprocess
 from collections.abc import Callable
+from datetime import date
 from pathlib import Path
+from types import ModuleType
 from typing import Any, NoReturn
 
 import pytest
 
-from anvyc.core.mcp_baseline import Baseline
+from anvyc.checks.base import CheckContext, CheckResult
+from anvyc.checks.mcp_registration_drift import McpRegistrationDriftCheck
+from anvyc.core import mcp_scan
+from anvyc.core.mcp_baseline import Baseline, save_baseline
+from anvyc.core.mcp_inventory import InventoryPaths
 from anvyc.core.mcp_model import Inventory, McpEntry, State, make_entry_id
 
 PLANTED = "PLANTED-MARKER-9c1e"
@@ -196,6 +202,65 @@ def tree_digest(root: Path, *, exclude: Path | None = None) -> dict[str, tuple[s
 
     walk(root)
     return digest
+
+
+def use_test_paths(monkeypatch: pytest.MonkeyPatch, home: Path) -> None:
+    """수집 위치를 가짜 홈으로, 오늘을 고정 날짜로 바꾼다. 실제 날짜에 예외가 만료되지 않게 한다."""
+    monkeypatch.setattr(
+        InventoryPaths, "default", classmethod(lambda cls: InventoryPaths.for_home(home))
+    )
+    monkeypatch.setattr(mcp_scan, "_today", lambda: date(2026, 12, 20))
+
+
+def run_drift(
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cwd: Path | None = None,
+    ctx: CheckContext | None = None,
+) -> list[CheckResult]:
+    use_test_paths(monkeypatch, home)
+    monkeypatch.chdir(cwd or home)
+    return McpRegistrationDriftCheck().run(ctx or CheckContext())
+
+
+def add_user_server(home: Path, name: str, raw: object, dirname: str = ".claude") -> None:
+    """프로필의 상태 파일에 user 서버 하나를 더한다. 다른 내용은 그대로 둔다."""
+    base = home if dirname == ".claude" else home / dirname
+    path = Path(os.path.abspath(base / ".claude.json"))
+    assert path.is_relative_to(home), "가짜 홈 밖에는 쓰지 않는다"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data.setdefault("mcpServers", {})[name] = raw
+    write_json(path, data)
+
+
+def record_baseline(
+    home: Path, monkeypatch: pytest.MonkeyPatch, confirmed: frozenset[str] = frozenset()
+) -> Baseline:
+    """시험 전용 — 사람 확인 없이 지금 목록을 기준값으로 저장한다."""
+    use_test_paths(monkeypatch, home)
+    scan = mcp_scan.build_scan(cwd=home)
+    baseline = sample_baseline(
+        salt=scan.salt,
+        entries={
+            e.entry_id: e for e in scan.inventory.entries if e.state is not State.UNREADABLE
+        },
+        confirmed_exceptions=confirmed,
+    )
+    save_baseline(baseline)
+    return baseline
+
+
+def count_calls(monkeypatch: pytest.MonkeyPatch, module: ModuleType, name: str) -> list[int]:
+    """원래 함수를 그대로 부르면서 호출 횟수만 센다."""
+    calls = [0]
+    original = getattr(module, name)
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        calls[0] += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, counted)
+    return calls
 
 
 def make_worktree(tmp_path: Path, name: str = "wt", repo: str = "repo") -> tuple[Path, Path]:

@@ -22,6 +22,7 @@ from anvyc.checks.cross_user import CrossUserCheck
 from anvyc.checks.cursor_projects_suggest import CursorProjectsSuggestCheck
 from anvyc.checks.hook_integrity import HookIntegrityRiskGateCheck
 from anvyc.checks.mcp_extra_importable import McpExtraImportableCheck
+from anvyc.checks.mcp_registration_drift import McpRegistrationDriftCheck
 from anvyc.checks.mcp_tokens import McpTokensWarnCheck
 from anvyc.checks.multi_account_detected import MultiAccountDetectedCheck
 from anvyc.checks.op_references import OpReferencesCheck
@@ -130,6 +131,7 @@ _REGISTRY: dict[str, Check] = {
     "account-identity-actual": AccountIdentityActualCheck(),
     "session-bridge": SessionBridgeCheck(),
     "worktree-stale-locks": WorktreeStaleLocksCheck(),
+    "mcp-registration-drift": McpRegistrationDriftCheck(),
 }
 
 
