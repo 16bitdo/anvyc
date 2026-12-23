@@ -32,7 +32,9 @@ from ._mcp_env import (
     block_exec,
     claude_profile,
     count_calls,
+    deny,
     entry,
+    exception,
     fake_home,
     full_fixture,
     inventory,
@@ -40,6 +42,7 @@ from ._mcp_env import (
     run_drift,
     tree_digest,
     use_test_paths,
+    write_exceptions,
     write_json,
     write_text,
 )
@@ -63,30 +66,8 @@ def _servers(home: Path, **servers: dict[str, Any]) -> None:
     claude_profile(home, settings={}, state={"mcpServers": named})
 
 
-def _deny(home: Path, *names: str) -> None:
-    claude_profile(home, settings={"deniedMcpServers": [{"serverName": n} for n in names]})
-
-
 def _messages(results: list[CheckResult]) -> list[tuple[Severity, str]]:
     return [(r.severity, r.message) for r in results]
-
-
-def _exception(name: str = "op-srv", expires_on: str = "2027-01-15", **kw: str) -> dict[str, str]:
-    item = {
-        "client": "claude",
-        "name": name,
-        "reason": "r",
-        "approved_on": "2026-12-01",
-        "expires_on": expires_on,
-    }
-    item.update(kw)
-    return item
-
-
-def _write_exceptions(home: Path, *items: object) -> frozenset[str]:
-    """홈 설정에 예외를 적고, 형식이 맞는 것들의 지문을 돌려준다."""
-    write_json(home / ".anvyc" / "anvyc.yaml", {"doctor": {"mcp_exceptions": list(items)}})
-    return frozenset(e.fingerprint for e in load_exceptions(home=home, cwd=home).valid)
 
 
 def test_registered() -> None:
@@ -219,7 +200,7 @@ def test_unblocked_vanta_points_to_the_other_check(
 ) -> None:
     home = full_fixture(tmp_path, monkeypatch)
     record_baseline(home, monkeypatch)
-    _deny(home, "planted-stdio", "planted-http")
+    deny(home, "planted-stdio", "planted-http")
     (r,) = run_drift(home, monkeypatch)
     assert (r.severity, r.message) == (
         Severity.WARNING,
@@ -233,7 +214,7 @@ def test_one_block_layer_removed_is_info(
 ) -> None:
     home = full_fixture(tmp_path, monkeypatch)
     record_baseline(home, monkeypatch)
-    _deny(home, "vanta", "planted-stdio", "planted-http")
+    deny(home, "vanta", "planted-stdio", "planted-http")
     (r,) = run_drift(home, monkeypatch)
     assert (r.severity, r.message) == (Severity.INFO, f"차단 겹 줄어듦: {ID}vanta")
     assert r.suggestion is None
@@ -244,7 +225,7 @@ def test_disabled_only_change_is_silent(
 ) -> None:
     home = _home(tmp_path, monkeypatch, plain=PLAIN, op_srv=OP)
     record_baseline(home, monkeypatch)
-    _deny(home, "plain", "op-srv")
+    deny(home, "plain", "op-srv")
     assert run_drift(home, monkeypatch) == []
 
 
@@ -254,7 +235,7 @@ def test_disabled_label_is_left_out_of_combined_change(
     home = _home(tmp_path, monkeypatch, plain=PLAIN)
     record_baseline(home, monkeypatch)
     add_user_server(home, "plain", {"command": "node", "args": ["a"], "env": {"ADDED": "1"}})
-    _deny(home, "plain")
+    deny(home, "plain")
     assert _messages(run_drift(home, monkeypatch)) == [
         (Severity.INFO, f"실행 정보 변경 · env·헤더 키 변경: {ID}plain")
     ]
@@ -264,7 +245,7 @@ def test_confirmed_exception_downgrades(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = _home(tmp_path, monkeypatch, op_srv=OP, vanta={"command": "srv"})
-    confirmed = _write_exceptions(home, _exception("op-srv"), _exception("vanta"))
+    confirmed = write_exceptions(home, exception("op-srv"), exception("vanta"))
     record_baseline(home, monkeypatch, confirmed=confirmed)
     add_user_server(home, "op-srv", {"command": "op", "args": ["run", "x"]})
     add_user_server(home, "vanta", {"command": "srv", "args": ["x"]})
@@ -284,7 +265,7 @@ def test_expired_or_unconfirmed_exception_keeps_warning(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, expires_on: str, confirm: bool
 ) -> None:
     home = _home(tmp_path, monkeypatch, op_srv=OP)
-    confirmed = _write_exceptions(home, _exception(expires_on=expires_on))
+    confirmed = write_exceptions(home, exception(expires_on=expires_on))
     record_baseline(home, monkeypatch, confirmed=confirmed if confirm else frozenset())
     add_user_server(home, "op-srv", {"command": "op", "args": ["run", "x"]})
     first = run_drift(home, monkeypatch)[0]
@@ -298,7 +279,7 @@ def test_exception_does_not_mark_info_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = _home(tmp_path, monkeypatch, plain=PLAIN)
-    confirmed = _write_exceptions(home, _exception("plain"))
+    confirmed = write_exceptions(home, exception("plain"))
     record_baseline(home, monkeypatch, confirmed=confirmed)
     add_user_server(home, "plain", {"command": "node", "args": ["x"]})
     assert _messages(run_drift(home, monkeypatch)) == [
@@ -311,16 +292,16 @@ def test_non_vanta_exception_notices(tmp_path: Path, monkeypatch: pytest.MonkeyP
     home = _home(tmp_path, monkeypatch, wrapped={"command": script})
     items = [
         # 형식 오류를 앞에 둬야 적힌 순서가 지켜지는지 보인다
-        _exception("bad", scope="nowhere"),
-        _exception("old", expires_on="2026-12-19"),
-        _exception("fresh"),
-        _exception("done"),
+        exception("bad", scope="nowhere"),
+        exception("old", expires_on="2026-12-19"),
+        exception("fresh"),
+        exception("done"),
         # 아래는 Vanta 점검이 맡는다
-        _exception("vanta", expires_on="2026-12-19"),
-        _exception("wrapped"),
-        _exception("vanta", scope="nowhere"),
+        exception("vanta", expires_on="2026-12-19"),
+        exception("wrapped"),
+        exception("vanta", scope="nowhere"),
     ]
-    prints = _write_exceptions(home, *items)
+    prints = write_exceptions(home, *items)
     assert len(prints) == 5
     done = next(
         e.fingerprint for e in load_exceptions(home=home, cwd=home).valid if e.name == "done"
@@ -346,7 +327,7 @@ def test_notices_stay_when_baseline_is_unusable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = fake_home(tmp_path, monkeypatch)
-    _write_exceptions(home, _exception("fresh"))
+    write_exceptions(home, exception("fresh"))
     write_text(baseline_path(), "{")
     write_text(home / ".cursor" / "mcp.json", "{")
     messages = [r.message for r in run_drift(home, monkeypatch)]
@@ -354,6 +335,20 @@ def test_notices_stay_when_baseline_is_unusable(
     assert messages[0] == "기준값 손상"
     assert messages[1] == "미확인: 읽지 못함(원본)"
     assert messages[2].startswith("예외 미확인: ")
+
+
+def test_result_order_is_batch_then_failures_then_notices(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = _home(tmp_path, monkeypatch, plain=PLAIN)
+    write_text(home / ".cursor" / "mcp.json", "{")
+    write_exceptions(home, exception("fresh"))
+    assert [r.message for r in run_drift(home, monkeypatch)] == [
+        "기준값 없음: 현재 1건(로컬 1건) 미확인, `anvyc mcp baseline` 으로 확인 후 `--apply`",
+        "미확인: 읽지 못함(원본)",
+        "예외 미확인: `anvyc mcp baseline` 미리보기 뒤 사용자가 터미널에서 `--apply` — "
+        "claude name=fresh (만료 2027-01-15)",
+    ]
 
 
 def test_read_failure_is_info(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -445,10 +440,10 @@ def test_confirmed_is_empty_unless_status_is_ok() -> None:
 def test_build_scan_honors_arguments(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     home = fake_home(tmp_path, monkeypatch)
     other = tmp_path / "other"
-    _write_exceptions(other, _exception())
+    write_exceptions(other, exception())
     write_text(other / ".cursor" / "mcp.json", "{")
     work = tmp_path / "work"
-    write_json(work / "anvyc.yaml", {"doctor": {"mcp_exceptions": [_exception()]}})
+    write_json(work / "anvyc.yaml", {"doctor": {"mcp_exceptions": [exception()]}})
     use_test_paths(monkeypatch, home)
     naps: list[float] = []
 
@@ -499,7 +494,7 @@ def test_change_results_are_secret_free(
 ) -> None:
     home = full_fixture(tmp_path, monkeypatch)
     record_baseline(home, monkeypatch)
-    _deny(home)
+    deny(home)
     block_exec(monkeypatch)
     before = tree_digest(home)
     results = run_drift(home, monkeypatch)

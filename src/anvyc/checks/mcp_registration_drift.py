@@ -14,9 +14,14 @@ from anvyc.core.mcp_baseline import (
     EntryChange,
     diff_inventory,
 )
-from anvyc.core.mcp_exceptions import applicable_exception, is_vanta_exception
-from anvyc.core.mcp_model import printable
-from anvyc.core.mcp_scan import SUGGEST_RECORD, McpScan, scan_for_doctor
+from anvyc.core.mcp_exceptions import applicable_exception
+from anvyc.core.mcp_scan import (
+    SUGGEST_RECORD,
+    McpScan,
+    exception_notices,
+    scan_for_doctor,
+    scan_result,
+)
 
 _BASELINE_PROBLEM = {
     BaselineStatus.VANISHED: "기준값 사라짐 — 사용자가 확인 후 다시 기록",
@@ -35,20 +40,15 @@ class McpRegistrationDriftCheck:
             results.append(self._result(Severity.WARNING, problem, scan.load.path))
         results += self._changes(scan)
         results += self._read_failures(scan)
-        results += self._exception_notices(scan)
+        results += [
+            self._result(Severity.INFO, text) for text in exception_notices(scan, vanta=False)
+        ]
         return results
 
     def _result(
         self, severity: Severity, message: str, location: str | Path | None = None
     ) -> CheckResult:
-        # 이름·경로는 설정과 기준값에서 온 글자라 제어 문자·서로게이트가 있을 수 있다
-        return CheckResult(
-            check_name=self.name,
-            severity=severity,
-            message=printable(message),
-            location=None if location is None else Path(printable(str(location))),
-            suggestion=SUGGEST_RECORD if severity is Severity.WARNING else None,
-        )
+        return scan_result(self.name, severity, message, location, suggestion=SUGGEST_RECORD)
 
     def _changes(self, scan: McpScan) -> list[CheckResult]:
         diff = diff_inventory(scan.load.baseline, scan.inventory)
@@ -98,26 +98,3 @@ class McpRegistrationDriftCheck:
             message = f"미확인: 읽지 못함({kind})"
             results.append(self._result(Severity.INFO, message, failure.path))
         return results
-
-    def _exception_notices(self, scan: McpScan) -> list[CheckResult]:
-        """Vanta 가 아닌 예외의 안내. 적힌 순서대로 예외마다 한 줄이다."""
-        notices: list[tuple[int, str]] = []
-        for exception in scan.exceptions.valid:
-            if is_vanta_exception(exception, scan.inventory):
-                continue
-            if exception.is_expired(scan.today):
-                text = f"예외 만료, 설정에서 정리: {exception.describe()}"
-            elif exception.fingerprint not in scan.confirmed:
-                text = (
-                    "예외 미확인: `anvyc mcp baseline` 미리보기 뒤 사용자가 터미널에서 "
-                    f"`--apply` — {exception.describe()}"
-                )
-            else:
-                continue
-            notices.append((exception.index, text))
-        notices += [
-            (error.index, f"예외 형식 오류(#{error.index}): {error.problem}")
-            for error in scan.exceptions.errors
-            if not error.vanta
-        ]
-        return [self._result(Severity.INFO, text) for _, text in sorted(notices)]

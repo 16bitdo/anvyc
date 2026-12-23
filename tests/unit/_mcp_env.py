@@ -18,8 +18,10 @@ import pytest
 
 from anvyc.checks.base import CheckContext, CheckResult
 from anvyc.checks.mcp_registration_drift import McpRegistrationDriftCheck
+from anvyc.checks.vanta_local_mcp import VantaLocalMcpCheck
 from anvyc.core import mcp_scan
 from anvyc.core.mcp_baseline import Baseline, save_baseline
+from anvyc.core.mcp_exceptions import load_exceptions
 from anvyc.core.mcp_inventory import InventoryPaths
 from anvyc.core.mcp_model import Inventory, McpEntry, State, make_entry_id
 
@@ -97,7 +99,7 @@ def full_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         f"#!/bin/sh\nop read '{OP_REF}'\nop item get item-y\n",
     )
     vanta = {"command": str(script)}
-    deny: list[dict[str, object]] = [{"serverName": "vanta"}, {"serverCommand": [str(script)]}]
+    blocked: list[dict[str, object]] = [{"serverName": "vanta"}, {"serverCommand": [str(script)]}]
     planted = {
         "planted-stdio": {
             # 공백이 든 command 는 원문 대신 해시로 남는다
@@ -121,7 +123,7 @@ def full_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
     claude_profile(
         home,
-        settings={"deniedMcpServers": [*deny, *({"serverName": n} for n in planted)]},
+        settings={"deniedMcpServers": [*blocked, *({"serverName": n} for n in planted)]},
         state={
             "mcpServers": {"vanta": vanta, **planted},
             "projects": {str(repo): {"enabledMcpjsonServers": ["build"]}},
@@ -130,7 +132,7 @@ def full_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     claude_profile(
         home,
         ".claude-team",
-        settings={"deniedMcpServers": deny},
+        settings={"deniedMcpServers": blocked},
         state={"mcpServers": {"vanta": vanta}},
     )
     write_text(
@@ -221,6 +223,40 @@ def run_drift(
     use_test_paths(monkeypatch, home)
     monkeypatch.chdir(cwd or home)
     return McpRegistrationDriftCheck().run(ctx or CheckContext())
+
+
+def run_vanta(
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cwd: Path | None = None,
+    ctx: CheckContext | None = None,
+) -> list[CheckResult]:
+    use_test_paths(monkeypatch, home)
+    monkeypatch.chdir(cwd or home)
+    return VantaLocalMcpCheck().run(ctx or CheckContext())
+
+
+def deny(home: Path, *names: str) -> None:
+    """기본 프로필의 차단 목록을 이름 항목으로 바꿔 쓴다."""
+    claude_profile(home, settings={"deniedMcpServers": [{"serverName": n} for n in names]})
+
+
+def exception(name: str = "op-srv", expires_on: str = "2027-01-15", **kw: str) -> dict[str, str]:
+    item = {
+        "client": "claude",
+        "name": name,
+        "reason": "r",
+        "approved_on": "2026-12-01",
+        "expires_on": expires_on,
+    }
+    item.update(kw)
+    return item
+
+
+def write_exceptions(home: Path, *items: object) -> frozenset[str]:
+    """홈 설정에 예외를 적고, 형식이 맞는 것들의 지문을 돌려준다."""
+    write_json(home / ".anvyc" / "anvyc.yaml", {"doctor": {"mcp_exceptions": list(items)}})
+    return frozenset(e.fingerprint for e in load_exceptions(home=home, cwd=home).valid)
 
 
 def add_user_server(home: Path, name: str, raw: object, dirname: str = ".claude") -> None:

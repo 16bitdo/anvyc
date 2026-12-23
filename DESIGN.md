@@ -1231,7 +1231,7 @@ touch src/anvyc/cli.py
 | Cursor symlink 무결성 | `~/.cursor/**` symlink 대상 존재 여부 |
 | Multi-account 환경 (v0.6.1) | `.envrc` ↔ `~/.aws/config` mapping, active profile, ssh/cursor alias |
 
-#### 27.1.1 등록된 check 목록 (32 check)
+#### 27.1.1 등록된 check 목록 (33 check)
 
 SoT = `src/anvyc/core/doctor.py` 의 `_REGISTRY`. 아래 표는 카테고리별 묶음이며,
 `tests/unit/test_doctor_check_registry_drift.py` 가 **이름 집합**으로 정합을 강제한다
@@ -1257,6 +1257,7 @@ SoT = `src/anvyc/core/doctor.py` 의 `_REGISTRY`. 아래 표는 카테고리별 
 | `mcp-tokens-warn` | mcp.json 의 raw token 패턴 | v0.2.1 |
 | `mcp-extra-importable` | `[mcp]` extra 미설치 silent failure 차단 | v0.15.2 |
 | `mcp-registration-drift` | 로컬 MCP 등록의 기준값 대비 변화(새 등록·켜짐·실행 정보·`op` 의존) | v0.26.0 |
+| `vanta-local-mcp` | 로컬 Vanta MCP 접근 경로(켜짐·차단 한 겹·승인 예외) | v0.26.0 |
 | `tui-extra-importable` | `[tui]` extra 미설치 silent failure 차단 (`tools configure` 체크박스 TUI) | v0.17.0 |
 
 **per-project 계정 라우팅** (§32.4)
@@ -1389,7 +1390,7 @@ doctor:
 
 ```
 anvyc doctor
-  ✓ 0 critical    ⚠ 2 warning    ℹ 24 info     ·  ✓ 16/32 checks clean
+  ✓ 0 critical    ⚠ 2 warning    ℹ 24 info     ·  ✓ 16/33 checks clean
 
 조치 필요
   ⚠ project-branch-protection (6)

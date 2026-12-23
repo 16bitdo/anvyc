@@ -37,6 +37,7 @@ from anvyc.checks.session_bridge import SessionBridgeCheck
 from anvyc.checks.sops_keys import SopsKeysCheck
 from anvyc.checks.tui_extra import TuiExtraImportableCheck
 from anvyc.checks.unused_aws_profiles import UnusedAwsProfilesCheck
+from anvyc.checks.vanta_local_mcp import VantaLocalMcpCheck
 from anvyc.checks.venv_hidden import VenvHiddenFlagCheck
 from anvyc.checks.work_cwd_track import WorkCwdTrackWiredCheck
 from anvyc.checks.worktree_stale_locks import WorktreeStaleLocksCheck
@@ -132,6 +133,7 @@ _REGISTRY: dict[str, Check] = {
     "session-bridge": SessionBridgeCheck(),
     "worktree-stale-locks": WorktreeStaleLocksCheck(),
     "mcp-registration-drift": McpRegistrationDriftCheck(),
+    "vanta-local-mcp": VantaLocalMcpCheck(),
 }
 
 
