@@ -533,6 +533,52 @@ def test_unlistable_drop_in_folder_is_a_failure(
     assert inv.failures == (ReadFailure(str(folder), "state", ("claude:",)),)
 
 
+def test_self_referring_drop_in_link_is_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = fake_home(tmp_path, monkeypatch)
+    claude_profile(home, settings={}, state={"mcpServers": {"u": NODE}})
+    folder = home / "_managed" / "managed-settings.d"
+    folder.parent.mkdir()
+    folder.symlink_to(folder)
+    inv = _collect(home)
+    assert _states(inv) == {"claude:claude:user:-:u": State.UNREADABLE}
+    assert inv.failures == (ReadFailure(str(folder), "state", ("claude:",)),)
+
+
+@needs_permissions
+def test_drop_in_link_into_closed_folder_is_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = fake_home(tmp_path, monkeypatch)
+    claude_profile(home, settings={}, state={"mcpServers": {"u": NODE}})
+    closed = home / "closed"
+    (closed / "d").mkdir(parents=True)
+    folder = home / "_managed" / "managed-settings.d"
+    folder.parent.mkdir()
+    folder.symlink_to(closed / "d")
+    closed.chmod(0)
+    try:
+        inv = _collect(home)
+    finally:
+        closed.chmod(0o700)
+    assert _states(inv) == {"claude:claude:user:-:u": State.UNREADABLE}
+    assert inv.failures == (ReadFailure(str(folder), "state", ("claude:",)),)
+
+
+def test_dangling_drop_in_link_is_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = fake_home(tmp_path, monkeypatch)
+    claude_profile(home, settings={}, state={"mcpServers": {"u": NODE}})
+    folder = home / "_managed" / "managed-settings.d"
+    folder.parent.mkdir()
+    folder.symlink_to(home / "gone")
+    inv = _collect(home)
+    assert _states(inv) == {"claude:claude:user:-:u": State.ACTIVE}
+    assert inv.failures == ()
+
+
 def test_managed_mcp_failure_hides_only_its_servers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

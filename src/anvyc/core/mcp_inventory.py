@@ -221,9 +221,12 @@ class _Collector:
         drop_ins = folder / "managed-settings.d"
         names: list[str] = []
         failed = False
-        if os.path.exists(drop_ins):
+        # exists 는 stat 오류를 모두 '없음' 으로 바꿔, 못 보는 폴더의 차단이 말없이 빠진다
+        if os.path.lexists(drop_ins):
             try:
                 names = os.listdir(drop_ins)
+            except FileNotFoundError:
+                pass
             except OSError:
                 self._files.fail(drop_ins, "state", "claude:")
                 failed = True
