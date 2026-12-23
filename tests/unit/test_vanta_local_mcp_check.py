@@ -337,6 +337,36 @@ def test_unreadable_home_config_drops_exceptions(
     assert results[1].location == broken
 
 
+@pytest.mark.parametrize("text", ["d: 2026-02-30\n", "- a\n"], ids=["date", "list"])
+@pytest.mark.parametrize("name", ["anvyc.yaml", "anvyc.testhost.yaml"])
+def test_doctor_reports_unloadable_home_config_and_goes_on(
+    name: str, text: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:  # D23
+    home = fake_home(tmp_path, monkeypatch)
+    # overlay 는 기본 파일이 있어야 읽힌다
+    write_text(home / ".anvyc" / "anvyc.yaml", "other: 1\n")
+    broken = write_text(home / ".anvyc" / name, text)
+    use_test_paths(monkeypatch, home)
+    monkeypatch.chdir(home)
+    block_exec(monkeypatch)
+    report = run_doctor(
+        only=[
+            "project-claude-account-mapping",
+            "project-gh-account-mapping",
+            "project-aws-profile-mapping",
+            "project-pulumi-backend-mapping",
+            "unused-aws-profiles",
+            "cursor-projects-suggest",
+            "mcp-registration-drift",
+            "vanta-local-mcp",
+        ]
+    )
+    assert len(report.runs) == 8
+    assert (Severity.INFO, f"홈 설정을 읽지 못해 예외를 적용하지 않음: {broken}") in _messages(
+        report.results
+    )
+
+
 def test_vantage_is_not_target_but_script_path_is(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

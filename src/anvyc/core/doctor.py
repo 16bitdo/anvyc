@@ -41,7 +41,7 @@ from anvyc.checks.vanta_local_mcp import VantaLocalMcpCheck
 from anvyc.checks.venv_hidden import VenvHiddenFlagCheck
 from anvyc.checks.work_cwd_track import WorkCwdTrackWiredCheck
 from anvyc.checks.worktree_stale_locks import WorktreeStaleLocksCheck
-from anvyc.core.config import build_check_context, load_config
+from anvyc.core.config import build_check_context, load_config, tolerate_unloadable_yaml
 from anvyc.core.extras import CombinedExtrasInstall, combined_extras_install
 
 
@@ -137,6 +137,7 @@ _REGISTRY: dict[str, Check] = {
 }
 
 
+@tolerate_unloadable_yaml()
 def run_doctor(
     config_path: Path | None = None,
     *,

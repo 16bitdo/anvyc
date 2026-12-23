@@ -12,6 +12,9 @@ from __future__ import annotations
 import getpass
 import os
 import socket
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -215,7 +218,8 @@ class AnvycConfig:
 
 
 #: yaml.safe_load 가 내는 예외. PyYAML 은 이상한 값(없는 날짜·큰 60진수·안 맞는 태그·깊은 겹침)에
-#: YAMLError 가 아닌 것을 그대로 내는데, 설정 한 줄 때문에 doctor 가 멈추면 안 된다.
+#: YAMLError 가 아닌 것을 그대로 낸다. 설정 한 줄 때문에 멈추면 안 되는 doctor 안과 예외 로더가
+#: 이 목록을 잡는다. 그 밖의 명령은 말없이 기본 설정으로 돌지 않게 멈춘다.
 YAML_LOAD_ERRORS: tuple[type[Exception], ...] = (
     yaml.YAMLError,
     ValueError,
@@ -226,15 +230,35 @@ YAML_LOAD_ERRORS: tuple[type[Exception], ...] = (
     TypeError,
 )
 
+# run_doctor 가 도는 동안만 참이다. 점검들이 인자 없이 load_anvyc_config 를 불러 인자로는 못 넘긴다
+_tolerant: ContextVar[bool] = ContextVar("anvyc_config_tolerant", default=False)
+
+
+@contextmanager
+def tolerate_unloadable_yaml() -> Iterator[None]:
+    """이 안에서는 읽을 수 없는 설정 파일을 빈 설정으로 본다."""
+    token = _tolerant.set(True)
+    try:
+        yield
+    finally:
+        _tolerant.reset(token)
+
 
 def _read_yaml(path: Path) -> dict[str, Any]:
     if not path.exists() or not path.is_file():
         return {}
+    tolerant = _tolerant.get()
+    caught: tuple[type[Exception], ...] = (OSError, yaml.YAMLError)
+    if tolerant:
+        caught += YAML_LOAD_ERRORS
     try:
         with path.open("r", encoding="utf-8") as f:
-            return yaml.safe_load(f) or {}
-    except (OSError,) + YAML_LOAD_ERRORS:  # 튜플 안의 별표 풀기는 mypy 가 거부한다
+            data = yaml.safe_load(f) or {}
+    except caught:
         return {}
+    if tolerant and not isinstance(data, dict):
+        return {}
+    return data
 
 
 def _candidate_paths(path: Path | None) -> list[Path]:
