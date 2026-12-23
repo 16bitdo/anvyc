@@ -219,7 +219,7 @@ class AnvycConfig:
 
 #: yaml.safe_load 가 내는 예외. PyYAML 은 이상한 값(없는 날짜·큰 60진수·안 맞는 태그·깊은 겹침)에
 #: YAMLError 가 아닌 것을 그대로 낸다. 설정 한 줄 때문에 멈추면 안 되는 doctor 안과 예외 로더가
-#: 이 목록을 잡는다. 그 밖의 명령은 말없이 기본 설정으로 돌지 않게 멈춘다.
+#: 이 목록을 잡는다. 그 밖에서는 말없이 기본 설정이 되지 않게 그대로 낸다.
 YAML_LOAD_ERRORS: tuple[type[Exception], ...] = (
     yaml.YAMLError,
     ValueError,
