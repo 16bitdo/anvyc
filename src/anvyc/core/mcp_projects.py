@@ -25,7 +25,9 @@ _PROTECTED_UNDER_HOME = (
 
 def _parts(path: str | Path) -> tuple[str, ...]:
     # `..` 를 글자로만 접는다. 그대로 두면 dev/../Documents 가 보호 판정을 빠져나간다
-    return Path(os.path.normpath(path)).parts
+    text = os.path.normpath(path)
+    # normpath 는 맨 앞의 `//` 를 남겨 `/Volumes`·홈과의 비교가 빗나간다
+    return Path(text[1:] if text.startswith("//") else text).parts
 
 
 def _under_home(parts: tuple[str, ...], home: Path) -> tuple[str, ...] | None:

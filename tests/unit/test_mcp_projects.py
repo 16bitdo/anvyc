@@ -48,6 +48,19 @@ def test_outside_home_and_volumes() -> None:
     assert not is_protected_path("/tmp/r", HOME)
 
 
+@pytest.mark.parametrize(
+    ("path", "protected"),
+    [
+        ("//Volumes/ext/r", True),
+        ("//Users/u/Documents/r", True),
+        ("//Users/u/dev/r", False),
+    ],
+)
+def test_double_leading_slash_is_one_slash(path: str, protected: bool) -> None:
+    assert is_protected_path(path, HOME) is protected
+    assert is_skipped_project(path, HOME) is protected
+
+
 def test_prefix_lookalikes_are_not_protected() -> None:
     assert not is_skipped_project("/Users/u/Documents-old/r", HOME)
     assert not is_skipped_project("/Users/u/Desktop2/r", HOME)

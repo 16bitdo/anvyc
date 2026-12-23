@@ -111,7 +111,6 @@ def save_baseline(baseline: Baseline, path: Path | None = None) -> None:
         if target.is_file():
             os.replace(_write_temp(target, target.read_bytes(), temps), prev_path(target))
         os.replace(new, target)
-        target.chmod(0o600)
     finally:
         # 자리를 옮긴 임시 파일은 이미 없다
         for temp in temps:

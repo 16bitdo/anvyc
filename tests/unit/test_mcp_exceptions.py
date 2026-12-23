@@ -19,9 +19,10 @@ from anvyc.core.mcp_exceptions import (
     is_vanta_exception,
     load_exceptions,
 )
-from anvyc.core.mcp_model import Inventory, PluginFact
+from anvyc.core.mcp_inventory import InventoryPaths, collect
+from anvyc.core.mcp_model import Inventory, McpEntry, PluginFact
 
-from ._mcp_env import entry, fake_home, write_text
+from ._mcp_env import claude_profile, entry, fake_home, write_json, write_text
 
 PLUGIN = "vanta@claude-plugins-official"
 EXC: dict[str, Any] = {
@@ -45,6 +46,11 @@ def load_items(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, items: object) -
     home = fake_home(tmp_path, monkeypatch)
     home_cfg(home, items)
     return load_exceptions(home=home, cwd=tmp_path)
+
+
+def load_items_at(home: Path, cwd: Path, items: object) -> ExceptionsLoad:
+    home_cfg(home, items)
+    return load_exceptions(home=home, cwd=cwd)
 
 
 def without(*keys: str) -> dict[str, Any]:
@@ -119,7 +125,7 @@ def test_loaded_fields(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     item = {
         "client": "codex",
         "profile": "p",
-        "scope": "local",
+        "scope": "project",
         "project": "/work/x",
         "name": "srv",
         "reason": "r",
@@ -132,7 +138,7 @@ def test_loaded_fields(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
             index=1,
             client="codex",
             profile="p",
-            scope="local",
+            scope="project",
             project="/work/x",
             name="srv",
             plugin=None,
@@ -235,7 +241,7 @@ def test_overlay_without_list_keeps_base(
         "d: !!int ''\n",  # IndexError
         "d: !!timestamp {=: x}\n",  # TypeError
         "d: 1" + ":0" * 200 + ".0\n",  # OverflowError
-        'd: "\\UFFFFFFFF"\n',  # OverflowError
+        'd: "\\UFFFFFFFF"\n',  # 파이썬 버전에 따라 ValueError 나 OverflowError
     ],
     ids=[
         "syntax", "list", "false", "date", "deep", "timestamp", "bool", "int", "mapping",
@@ -480,6 +486,8 @@ def test_validation_errors(
 
 
 NAMED = dict(without("plugin"), name="srv")
+# 프로필이 저장되지 않는 등록(Cursor·Desktop·managed)에 쓰는 모양
+ANY_PROFILE = dict(without("plugin", "profile"), name="srv")
 
 
 @pytest.mark.parametrize(
@@ -509,6 +517,18 @@ NAMED = dict(without("plugin"), name="srv")
         (dict(EXC, approved_on="２０２６-12-15"), "approved_on"),
         (dict(EXC, approved_on=20261215), "approved_on"),
         (dict(EXC, expires_on="2027-01-15 "), "expires_on"),
+        # 어떤 등록에도 맞을 수 없는 조합
+        (dict(EXC, scope="local"), "scope"),
+        (dict(NAMED, client="codex", scope="local"), "scope"),
+        (dict(NAMED, client="codex", scope="managed"), "scope"),
+        (dict(NAMED, client="cursor", scope="local"), "scope"),
+        (dict(NAMED, client="claude-desktop", scope="project"), "scope"),
+        (dict(NAMED, scope="user", project="/PLANTED"), "project"),
+        (dict(ANY_PROFILE, scope="managed", project="/PLANTED"), "project"),
+        (dict(ANY_PROFILE, client="claude-desktop", project="/PLANTED"), "project"),
+        (dict(NAMED, client="cursor"), "profile"),
+        (dict(NAMED, client="claude-desktop"), "profile"),
+        (dict(NAMED, scope="managed"), "profile"),
     ],
 )
 def test_error_names_the_key_and_not_the_value(
@@ -540,13 +560,15 @@ def test_datetime_is_not_a_date(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
         dict(EXC, expires_on=EXC["approved_on"]),
         NAMED,
         dict(NAMED, client="codex"),
-        dict(NAMED, client="cursor"),
-        dict(NAMED, client="claude-desktop"),
+        dict(ANY_PROFILE, client="cursor"),
+        dict(ANY_PROFILE, client="claude-desktop"),
+        dict(NAMED, client="cursor", profile="-"),
         dict(EXC, scope="user"),
-        dict(EXC, scope="local"),
         dict(EXC, scope="project"),
-        dict(EXC, scope="managed"),
+        dict(without("profile"), scope="managed"),
+        dict(EXC, scope="managed", profile="-"),
         dict(EXC, project="/work/x"),
+        dict(NAMED, scope="local", project="/work/x"),
     ],
 )
 def test_accepted_forms(
@@ -577,6 +599,124 @@ def test_missing_space_after_colon_does_not_show_the_reason(
     assert "reason" in error.problem
     assert "감사" not in error.problem
     assert "대응" not in error.problem
+
+
+@pytest.mark.parametrize(
+    ("bad", "problem"),
+    [
+        (dict(EXC, scope="local"), "scope: 이 대상에는 user·project·managed 만 있다"),
+        (
+            dict(NAMED, client="codex", scope="local"),
+            "scope: 이 대상에는 user·project 만 있다",
+        ),
+        (
+            dict(ANY_PROFILE, client="claude-desktop", scope="local"),
+            "scope: 이 대상에는 user 만 있다",
+        ),
+        (
+            dict(NAMED, scope="user", project="/work/x"),
+            "project: scope 가 local·project 인 등록에만 쓴다",
+        ),
+        (dict(NAMED, client="cursor"), "profile: 이 대상에는 프로필이 없다"),
+    ],
+)
+def test_impossible_combination_message(
+    bad: dict[str, Any], problem: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    load = load_items(tmp_path, monkeypatch, [bad])
+    assert [e.problem for e in load.errors] == [problem]
+
+
+def test_comma_in_an_unquoted_reason_is_not_shown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = fake_home(tmp_path, monkeypatch)
+    write_text(
+        home / ".anvyc" / "anvyc.yaml",
+        "doctor:\n  mcp_exceptions:\n    - {client: claude, name: s, reason: 감사, 대응,"
+        " approved_on: 2026-12-15, expires_on: 2027-01-15}\n",
+    )
+    (error,) = load_exceptions(home=home, cwd=tmp_path).errors
+    assert error.problem == "값이 없는 모르는 키가 있다(사유에 쉼표가 있으면 따옴표로 감싼다)"
+    assert "감사" not in error.problem and "대응" not in error.problem
+
+
+def test_unknown_key_with_a_value_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    load = load_items(tmp_path, monkeypatch, [dict(EXC, expire_on="2027-01-15")])
+    assert [e.problem for e in load.errors] == ["알 수 없는 키: expire_on"]
+
+
+def test_scope_table_matches_what_the_collector_produces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = fake_home(tmp_path, monkeypatch)
+    repo = home / "dev" / "repo"
+    (repo / ".git").mkdir(parents=True)
+    node = {"command": "node"}
+
+    def table(name: str) -> dict[str, object]:
+        return {"mcpServers": {name: node}}
+
+    def toml(name: str) -> str:
+        return f'[mcp_servers.{name}]\ncommand = "node"\n'
+
+    enabled = {"enabledPlugins": {PLUGIN: True}}
+    claude_profile(
+        home,
+        settings=enabled,
+        state={**table("u"), "projects": {str(repo): table("l")}},
+    )
+    write_json(repo / ".mcp.json", table("p"))
+    write_json(repo / ".claude" / "settings.json", enabled)
+    paths = InventoryPaths.for_home(home)
+    assert paths.managed_dir is not None
+    write_json(paths.managed_dir / "managed-mcp.json", table("m"))
+    write_json(paths.managed_dir / "managed-settings.json", enabled)
+    trusted = f'[projects."{repo}"]\ntrust_level = "trusted"\n'
+    write_text(home / ".codex" / "config.toml", toml("cu") + trusted)
+    write_text(repo / ".codex" / "config.toml", toml("cp"))
+    write_json(home / ".cursor" / "mcp.json", table("ru"))
+    write_json(repo / ".cursor" / "mcp.json", table("rp"))
+    assert paths.desktop_config is not None
+    write_json(paths.desktop_config, table("d"))
+    inv = collect("s", paths=paths, environ={})
+
+    def written(item: McpEntry | PluginFact) -> dict[str, Any]:
+        out = dict(without("plugin", "profile"), client=item.client, scope=item.scope)
+        if item.profile != "-":
+            out["profile"] = item.profile
+        if isinstance(item, PluginFact):
+            out["plugin"] = item.plugin_id
+            project = item.project
+        else:
+            out["name"] = item.name
+            project = item.project_paths[0] if item.project_paths else None
+        if project is not None:
+            out["project"] = project
+        return out
+
+    assert {(e.client, e.scope) for e in inv.entries} == {
+        ("claude", "user"),
+        ("claude", "local"),
+        ("claude", "project"),
+        ("claude", "managed"),
+        ("codex", "user"),
+        ("codex", "project"),
+        ("cursor", "user"),
+        ("cursor", "project"),
+        ("claude-desktop", "user"),
+    }
+    assert {f.scope for f in inv.plugins} == {"user", "project", "managed"}
+    items: list[McpEntry | PluginFact] = [*inv.entries, *inv.plugins]
+    load = load_items_at(home, tmp_path, [written(item) for item in items])
+    assert load.errors == ()
+    for item, exc in zip(items, load.valid, strict=True):
+        if isinstance(item, PluginFact):
+            assert exc.matches_plugin(item)
+        else:
+            assert exc.matches_entry(item)
 
 
 def test_huge_non_string_key_and_value_do_not_stop_loading(

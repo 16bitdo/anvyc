@@ -320,12 +320,27 @@ def test_save_modes_do_not_depend_on_umask(
         save_baseline(sample_baseline(salt="b"))
         assert _mode(p) == 0o600
         assert _mode(prev_path(p)) == 0o600
-        # 임시 파일의 권한을 못 고친 경우에도 마지막 chmod 가 기준값을 0600 으로 둔다
-        monkeypatch.setattr(os, "fchmod", lambda fd, mode: None)
-        save_baseline(sample_baseline(salt="c"))
-        assert _mode(p) == 0o600
     finally:
         os.umask(old)
+
+
+def test_save_does_not_chmod_the_replaced_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 자리를 바꾼 뒤에 실패하면 기록은 됐는데 명령만 실패로 끝난다
+    fake_home(tmp_path, monkeypatch)
+    p = baseline_path()
+    real_chmod = Path.chmod
+
+    def refuse(path: Path, mode: int, *, follow_symlinks: bool = True) -> None:
+        if path == p:
+            raise PermissionError(path)
+        real_chmod(path, mode, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "chmod", refuse)
+    save_baseline(sample_baseline(salt="a"))
+    assert _mode(p) == 0o600
+    assert load_baseline(p).status is BaselineStatus.OK
 
 
 def test_save_syncs_before_replace_with_named_temps(

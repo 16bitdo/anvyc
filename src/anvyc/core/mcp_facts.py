@@ -121,16 +121,13 @@ def _header_keys(raw: Mapping[str, object]) -> tuple[str, ...]:
     return _shown(keys)
 
 
-def _env_passthrough(raw: Mapping[str, object]) -> tuple[str, ...]:
+def _env_var_names(raw: Mapping[str, object]) -> list[str]:
+    """Codex `env_vars` 가 넘겨받는 변수 이름의 원문."""
     declared = raw.get("env_vars")
     if not isinstance(declared, list):
-        return ()
-    names: set[str] = set()
-    for item in declared:
-        name = _text(item.get("name") if isinstance(item, Mapping) else item)
-        if name is not None:
-            names.add(name)
-    return _shown(names)
+        return []
+    names = (_text(i.get("name") if isinstance(i, Mapping) else i) for i in declared)
+    return [name for name in names if name is not None]
 
 
 def server_facts(
@@ -177,7 +174,8 @@ def server_facts(
         or (script is not None and (script.op_calls or 0) > 0)
     )
     # 판정과 launch_fp 는 원문으로 한다. 바꾼 글자는 `\x1bvanta` 처럼 단어 경계를 바꾼다
-    judged = (name, command or "", *args, *env, url_host or "")
+    env_vars = _env_var_names(raw)
+    judged = (name, command or "", *args, *env, *env_vars, url_host or "")
     launch = [
         shown_command or command_hash,
         args_hash,
@@ -195,7 +193,7 @@ def server_facts(
         args_op_call=args_op_call,
         env_keys=_shown(env),
         env_op_refs=env_op_refs,
-        env_passthrough=_env_passthrough(raw),
+        env_passthrough=_shown(env_vars),
         header_keys=_header_keys(raw),
         url_host=None if url_host is None else printable(url_host),
         script=script,

@@ -25,8 +25,15 @@ from anvyc.core.config import (
 from anvyc.core.mcp_facts import is_vanta
 from anvyc.core.mcp_model import Inventory, McpEntry, PluginFact, printable
 
-_CLIENTS = ("claude", "codex", "cursor", "claude-desktop")
 _SCOPES = ("user", "local", "project", "managed")
+# 등록이 실제로 갖는 범위. 여기 없는 범위를 적은 예외는 아무것에도 맞지 않는다
+_CLIENT_SCOPES = {
+    "claude": _SCOPES,
+    "codex": ("user", "project"),
+    "cursor": ("user", "project"),
+    "claude-desktop": ("user",),
+}
+_PLUGIN_SCOPES = ("user", "project", "managed")
 _OPTIONAL = ("profile", "scope", "project", "name", "plugin")
 _KEYS = frozenset({"client", "reason", "approved_on", "expires_on", *_OPTIONAL})
 _DATE_SHAPE = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
@@ -165,10 +172,16 @@ def _parse(index: int, item: dict[object, object]) -> McpException:
             raise _InvalidError("문자열이 아닌 키")
         if key not in _KEYS:
             # `reason:사유` 처럼 콜론 뒤 공백을 빠뜨리면 값까지 키가 된다
-            raise _InvalidError(f"알 수 없는 키: {printable(key.partition(':')[0])}")
+            head = key.partition(":")[0]
+            # 따옴표 없는 사유의 쉼표 뒤 글자는 값 없는 키가 된다. 사유는 화면에 내지 않는다
+            if item[key] is None and head not in _KEYS:
+                raise _InvalidError(
+                    "값이 없는 모르는 키가 있다(사유에 쉼표가 있으면 따옴표로 감싼다)"
+                )
+            raise _InvalidError(f"알 수 없는 키: {printable(head)}")
     client = _text(item, "client")
-    if client not in _CLIENTS:
-        raise _InvalidError(f"client: {'·'.join(_CLIENTS)} 중 하나여야 한다")
+    if client not in _CLIENT_SCOPES:
+        raise _InvalidError(f"client: {'·'.join(_CLIENT_SCOPES)} 중 하나여야 한다")
     # 값이 빈 키를 없는 것으로 보면 예외가 넓어지므로, 키가 있으면 값을 요구한다
     given = {key: _text(item, key) for key in _OPTIONAL if key in item}
     if ("name" in given) == ("plugin" in given):
@@ -177,8 +190,19 @@ def _parse(index: int, item: dict[object, object]) -> McpException:
         raise _InvalidError("plugin: client 가 claude 일 때만 쓴다")
     if "scope" in given and given["scope"] not in _SCOPES:
         raise _InvalidError(f"scope: {'·'.join(_SCOPES)} 중 하나여야 한다")
-    if "project" in given and not given["project"].startswith("/"):
-        raise _InvalidError("project: 절대경로여야 한다")
+    scope = given.get("scope")
+    allowed = _PLUGIN_SCOPES if "plugin" in given else _CLIENT_SCOPES[client]
+    if scope is not None and scope not in allowed:
+        raise _InvalidError(f"scope: 이 대상에는 {'·'.join(allowed)} 만 있다")
+    if "project" in given:
+        if not given["project"].startswith("/"):
+            raise _InvalidError("project: 절대경로여야 한다")
+        if scope in ("user", "managed") or client == "claude-desktop":
+            raise _InvalidError("project: scope 가 local·project 인 등록에만 쓴다")
+    # 프로필 구분이 없는 등록은 `-` 로 저장된다
+    unprofiled = client in ("cursor", "claude-desktop") or scope == "managed"
+    if unprofiled and given.get("profile", "-") != "-":
+        raise _InvalidError("profile: 이 대상에는 프로필이 없다")
     reason = _text(item, "reason")
     approved_on = _date(item, "approved_on")
     expires_on = _date(item, "expires_on")

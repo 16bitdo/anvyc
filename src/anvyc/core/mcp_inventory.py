@@ -198,7 +198,11 @@ class _Collector:
         folders = [home / n for n in sorted(names) if n.startswith(".codex")]
         extra = self._paths.codex_home
         if extra is not None:
-            full = os.path.abspath(extra)
+            try:
+                full = os.path.abspath(extra)
+            except OSError:  # 상대 경로인데 작업 폴더가 지워졌다
+                self._files.fail(extra, "source", "codex:", _CURSOR_PROJECTS)
+                return folders
             if is_protected_path(full, home):
                 self._skipped.add(full)
             else:

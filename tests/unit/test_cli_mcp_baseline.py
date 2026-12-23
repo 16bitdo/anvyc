@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import itertools
 import json
 import os
 import sys
@@ -32,7 +33,7 @@ from anvyc.core.mcp_baseline import (
     save_baseline,
 )
 from anvyc.core.mcp_exceptions import ExceptionsLoad, McpException
-from anvyc.core.mcp_model import McpEntry, ReadFailure, State
+from anvyc.core.mcp_model import Inventory, McpEntry, ReadFailure, State
 from anvyc.core.mcp_scan import McpScan
 
 from ._mcp_env import (
@@ -1190,6 +1191,77 @@ def test_plan_needs_confirmation_for_attention_or_new_exceptions() -> None:
     assert not needed(entry("off", op_dependent=True, state=State.BLOCKED))
     assert needed(plain, exceptions=(approved("x"),))
     assert not needed(plain, exceptions=(approved("x", "2026-12-19"),))
+
+
+def _attention(baseline: Baseline | None, inv: Inventory) -> frozenset[str]:
+    return frozenset(c.entry_id for c in diff_inventory(baseline, inv).changes if c.attention)
+
+
+@pytest.mark.parametrize("vanta", [False, True], ids=["plain", "vanta"])
+def test_unconfirmed_record_never_loses_a_later_warning(vanta: bool) -> None:
+    """확인 없이 끝나는 기록은, 안 했을 때 나올 나중의 WARNING 을 하나도 없애지 않는다."""
+    project = "/h/p"
+    none: frozenset[str] = frozenset()
+    one = frozenset({project})
+    registered = [
+        (
+            entry(
+                "srv",
+                scope="user",
+                vanta_related=vanta,
+                state=state,
+                fp=fp,
+                op_dependent=op,
+                disabled_in=disabled_in,
+            ),
+            known,
+        )
+        for state, fp, op, (disabled_in, known) in itertools.product(
+            (State.ACTIVE, State.PENDING, State.BLOCKED),
+            ("fp-0", "fp-1"),
+            (False, True),
+            (((), none), ((), one), ((project,), one)),
+        )
+    ]
+
+    def found(
+        *entries: McpEntry, known: frozenset[str] = none, **kw: Any
+    ) -> Inventory:
+        return inventory(*entries, claude_project_paths={"claude": known}, **kw)
+
+    unreadable_file = ReadFailure("/h/.claude.json", "source", ("claude:claude:",))
+    scenes = [found(e, known=known) for e, known in registered] + [
+        found(),
+        found(known=one),
+        found(failures=(unreadable_file,)),
+        found(entry("srv", scope="user", vanta_related=vanta, state=State.UNREADABLE)),
+    ]
+    previous: list[Baseline | None] = [baseline_of(e) for e, _ in registered]
+    previous += [None, baseline_of()]
+
+    recorded_as: dict[tuple[McpEntry, ...], list[frozenset[str]]] = {}
+    broken: list[tuple[int, int, int]] = []
+    unconfirmed = warned = 0
+    for p, before in enumerate(previous):
+        without_record = [_attention(before, later) for later in scenes]
+        scan = scan_of(previous=before)
+        for n, now in enumerate(scenes):
+            plan = mcp_scan.plan_update(replace(scan, inventory=now), now=NOW)
+            if plan.needs_confirmation:
+                continue
+            unconfirmed += 1
+            key = tuple(plan.new_baseline.entries.values())
+            if key not in recorded_as:
+                recorded_as[key] = [_attention(plan.new_baseline, later) for later in scenes]
+            for m, (lost, kept) in enumerate(
+                zip(without_record, recorded_as[key], strict=True)
+            ):
+                warned += bool(lost)
+                if not lost <= kept:
+                    broken.append((p, n, m))
+    assert unconfirmed and warned
+    # (이전 기준값, 지금, 나중) 의 번호
+    assert broken[:5] == []
 
 
 @pytest.mark.parametrize(

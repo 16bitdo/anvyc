@@ -65,12 +65,16 @@ def test_vanta_related_sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert _facts({"url": "https://api.vanta.com/mcp"}, home).vanta_related
     # env 값은 보지 않는다
     assert not _facts({"command": "node", "env": {"K": "vanta"}}, home).vanta_related
+    # Codex env_vars 의 변수 이름도 env 이름이다
+    for names in (["VANTA_REGION"], [{"name": "VANTA_REGION"}], ["\x1bVANTA"]):
+        assert _facts({"command": "node", "env_vars": names}, home).vanta_related
+    assert not _facts({"command": "node", "env_vars": ["REGION"]}, home).vanta_related
 
 
 def test_op_dependency_signals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     home = fake_home(tmp_path, monkeypatch)
     assert _facts({"command": "op", "args": ["run", "--", "x"]}, home).op_dependent
-    assert _facts({"command": "/opt/homebrew/bin/op"}, home).op_dependent
+    assert _facts({"command": "/h/.local/bin/op"}, home).op_dependent
     env_ref = _facts({"command": "node", "env": {"T": OP_REF}}, home)
     assert env_ref.env_op_refs == 1
     assert env_ref.op_dependent
@@ -137,6 +141,9 @@ def test_command_kept_only_when_simple(tmp_path: Path, monkeypatch: pytest.Monke
     assert (plain.command, plain.command_hash) == ("/usr/local/bin/srv", None)
     assert odd.command is None
     assert odd.command_hash is not None and len(odd.command_hash) == 64
+    assert "/opt/My App/srv" not in json.dumps(dataclasses.asdict(odd))
+    assert _facts({"command": "/opt/My App/srv"}, home).launch_fp == odd.launch_fp
+    assert _facts({"command": "/opt/My App/other"}, home).launch_fp != odd.launch_fp
 
 
 def test_facts_hold_no_secret(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -339,6 +346,15 @@ def test_protected_script_is_not_opened(
     opened = spy_paths(monkeypatch)
     assert inspect_script(f"{home}/{rel}", [], home) == ScriptInfo("skipped")
     assert not [p for p in opened if "Documents" in p]
+
+
+def test_double_slash_volumes_script_is_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = fake_home(tmp_path, monkeypatch)
+    opened = spy_paths(monkeypatch)
+    assert inspect_script("/bin/bash", ["//Volumes/x/run.sh"], home) == ScriptInfo("skipped")
+    assert not [p for p in opened if "Volumes" in p]
 
 
 @pytest.mark.parametrize(

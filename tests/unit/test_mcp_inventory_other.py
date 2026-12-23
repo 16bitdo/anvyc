@@ -354,7 +354,7 @@ def test_huge_number_is_a_source_failure(
     else:
         expected = ReadFailure(str(project), "source", (f"codex:codex:project:{key}:",))
     assert inv.failures == (expected,)
-    assert not [i for i in _ids(inv) if i.endswith(f"{layer}:-:bad")]
+    assert not [i for i in _ids(inv) if i.endswith(":bad")]
     assert len(inv.entries) == 1
 
 
@@ -414,6 +414,27 @@ def test_relative_codex_home_with_a_taken_name(
         "codex:codex:user:-:a",
         f"codex:{Path.cwd() / 'codex'}:user:-:a",
     }
+
+
+@pytest.mark.parametrize("relative", [True, False], ids=["relative", "absolute"])
+def test_codex_home_variable_with_a_removed_cwd(
+    relative: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = fake_home(tmp_path, monkeypatch)
+    _codex(home / ".codex", "a")
+    outside = tmp_path / "opt" / "codex-ci"
+    _codex(outside, "b")
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+    inv = _collect(home, codex_home=Path("rel") if relative else outside)
+    if relative:
+        assert _ids(inv) == ["codex:codex:user:-:a"]
+        assert inv.failures == (ReadFailure("rel", "source", ("codex:", LOST)),)
+    else:
+        assert _ids(inv) == ["codex:codex-ci:user:-:b", "codex:codex:user:-:a"]
+        assert inv.failures == ()
 
 
 def test_codex_folder_without_config_does_not_take_the_name(
