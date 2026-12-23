@@ -233,8 +233,13 @@ def test_overlay_without_list_keeps_base(
         "d: !!bool x\n",  # KeyError
         "d: !!int ''\n",  # IndexError
         "d: !!timestamp {=: x}\n",  # TypeError
+        "d: 1" + ":0" * 200 + ".0\n",  # OverflowError
+        'd: "\\UFFFFFFFF"\n',  # OverflowError
     ],
-    ids=["syntax", "list", "false", "date", "deep", "timestamp", "bool", "int", "mapping"],
+    ids=[
+        "syntax", "list", "false", "date", "deep", "timestamp", "bool", "int", "mapping",
+        "sexagesimal", "codepoint",
+    ],
 )
 def test_unreadable_home_config_drops_exceptions(
     name: str, text: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -392,6 +397,18 @@ def test_cwd_file_without_exceptions_is_silent(
     assert (load.ignored_files, load.unreadable_files) == ((), ())
 
 
+def test_cwd_file_with_overflowing_value_keeps_home_exceptions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = fake_home(tmp_path, monkeypatch)
+    home_cfg(home, [EXC])
+    proj = tmp_path / "proj"
+    write_text(proj / "anvyc.yaml", "d: 1" + ":0" * 200 + ".0\n")
+    load = load_exceptions(home=home, cwd=proj)
+    assert len(load.valid) == 1
+    assert (load.ignored_files, load.unreadable_files) == ((), ())
+
+
 @pytest.mark.parametrize("sub", [".", ".anvyc", "link"])
 def test_home_files_seen_from_cwd_are_not_ignored_files(
     sub: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -543,6 +560,22 @@ def test_unknown_key_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     (error,) = load.errors
     assert "exp\\x1bire" in error.problem
     assert "PLANTED" not in error.problem
+
+
+def test_missing_space_after_colon_does_not_show_the_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = fake_home(tmp_path, monkeypatch)
+    write_text(
+        home / ".anvyc" / "anvyc.yaml",
+        "doctor:\n  mcp_exceptions:\n    - {client: claude, name: s, reason:감사 대응,"
+        " approved_on: 2026-12-15, expires_on: 2027-01-15}\n",
+    )
+    load = load_exceptions(home=home, cwd=tmp_path)
+    (error,) = load.errors
+    assert "reason" in error.problem
+    assert "감사" not in error.problem
+    assert "대응" not in error.problem
 
 
 def test_huge_non_string_key_and_value_do_not_stop_loading(

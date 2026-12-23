@@ -16,7 +16,12 @@ from pathlib import Path
 
 import yaml
 
-from anvyc.core.config import _deep_merge, _hostname_short, _resolve_overlay
+from anvyc.core.config import (
+    YAML_LOAD_ERRORS,
+    _deep_merge,
+    _overlay_path,
+    _resolve_overlay,
+)
 from anvyc.core.mcp_facts import is_vanta
 from anvyc.core.mcp_model import Inventory, McpEntry, PluginFact, printable
 
@@ -122,16 +127,7 @@ def _read_config(path: Path) -> dict[str, object] | None:
     except (FileNotFoundError, NotADirectoryError):
         # 끊긴 링크는 없는 파일이 아니다. overlay 라면 기본 목록을 대체했어야 한다
         return None if path.is_symlink() else {}
-    except (
-        OSError,
-        yaml.YAMLError,
-        ValueError,
-        RecursionError,
-        # 아래 셋은 `!!timestamp x` 처럼 태그와 값이 안 맞을 때 PyYAML 이 그대로 낸다
-        AttributeError,
-        LookupError,
-        TypeError,
-    ):
+    except (OSError,) + YAML_LOAD_ERRORS:
         return None
     if data is None:
         return {}
@@ -168,7 +164,8 @@ def _parse(index: int, item: dict[object, object]) -> McpException:
         if not isinstance(key, str):
             raise _InvalidError("문자열이 아닌 키")
         if key not in _KEYS:
-            raise _InvalidError(f"알 수 없는 키: {printable(key)}")
+            # `reason:사유` 처럼 콜론 뒤 공백을 빠뜨리면 값까지 키가 된다
+            raise _InvalidError(f"알 수 없는 키: {printable(key.partition(':')[0])}")
     client = _text(item, "client")
     if client not in _CLIENTS:
         raise _InvalidError(f"client: {'·'.join(_CLIENTS)} 중 하나여야 한다")
@@ -238,7 +235,7 @@ def _validate(listed: object) -> tuple[list[McpException], list[ExceptionError]]
 def _home_files(home: Path) -> tuple[Path, Path]:
     base = home / ".anvyc" / "anvyc.yaml"
     # _resolve_overlay 는 폴더·끊긴 링크를 없는 것으로 넘기므로 이름만 같게 만든다
-    return base, base.parent / f"anvyc.{_hostname_short()}.yaml"
+    return base, _overlay_path(base)
 
 
 def _cwd_files(cwd: Path | None) -> list[Path]:

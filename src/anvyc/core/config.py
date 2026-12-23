@@ -214,13 +214,26 @@ class AnvycConfig:
     overlay_source: Path | None = None  # v0.6.4 — 적용된 host overlay 경로 (debug 용)
 
 
+#: yaml.safe_load 가 내는 예외. PyYAML 은 이상한 값(없는 날짜·큰 60진수·안 맞는 태그·깊은 겹침)에
+#: YAMLError 가 아닌 것을 그대로 내는데, 설정 한 줄 때문에 doctor 가 멈추면 안 된다.
+YAML_LOAD_ERRORS: tuple[type[Exception], ...] = (
+    yaml.YAMLError,
+    ValueError,
+    OverflowError,
+    RecursionError,
+    AttributeError,
+    LookupError,
+    TypeError,
+)
+
+
 def _read_yaml(path: Path) -> dict[str, Any]:
     if not path.exists() or not path.is_file():
         return {}
     try:
         with path.open("r", encoding="utf-8") as f:
             return yaml.safe_load(f) or {}
-    except (OSError, yaml.YAMLError, ValueError):  # ValueError: 2026-02-30 처럼 없는 날짜
+    except (OSError,) + YAML_LOAD_ERRORS:  # 튜플 안의 별표 풀기는 mypy 가 거부한다
         return {}
 
 
@@ -260,9 +273,14 @@ def _deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]
     return out
 
 
+def _overlay_path(base: Path) -> Path:
+    """base 와 같은 디렉터리의 anvyc.<hostname>.yaml 경로. 있는지는 보지 않는다."""
+    return base.parent / f"anvyc.{_hostname_short()}.yaml"
+
+
 def _resolve_overlay(base: Path) -> Path | None:
     """base 와 같은 디렉터리의 anvyc.<hostname>.yaml. 없으면 None."""
-    overlay = base.parent / f"anvyc.{_hostname_short()}.yaml"
+    overlay = _overlay_path(base)
     return overlay if overlay.is_file() else None
 
 
