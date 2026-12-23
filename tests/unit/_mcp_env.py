@@ -1,5 +1,5 @@
 # tests/unit/_mcp_env.py
-"""MCP 시험이 함께 쓰는 가짜 홈·파일 작성·실행 차단·접근 기록 도우미."""
+"""MCP 시험이 함께 쓰는 가짜 홈·파일 작성·실행 차단·접근 기록·항목 생성 도우미."""
 from __future__ import annotations
 
 import builtins
@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 import pytest
+
+from anvyc.core.mcp_model import McpEntry, State, make_entry_id
 
 PLANTED = "PLANTED-MARKER-9c1e"
 OP_REF = "op://vault-x/item-y/field-z"
@@ -126,3 +128,55 @@ def tree_digest(root: Path, *, exclude: Path | None = None) -> dict[str, tuple[s
 
     walk(root)
     return digest
+
+
+def make_worktree(tmp_path: Path, name: str = "wt", repo: str = "repo") -> tuple[Path, Path]:
+    """git 을 실행하지 않고 저장소와 그 linked worktree 의 파일 모양만 만든다."""
+    home = tmp_path / "home"
+    main = home / "dev" / repo
+    gitdir = main / ".git" / "worktrees" / name
+    write_text(gitdir / "commondir", "../..\n")
+    linked = home / "worktrees" / name
+    write_text(linked / ".git", f"gitdir: {gitdir}\n")
+    return main, linked
+
+
+def entry(name: str, **kw: Any) -> McpEntry:
+    """수집기를 거치지 않고 만드는 등록. path 와 fp 는 한 개짜리 목록이 된다."""
+    fields: dict[str, Any] = {
+        "client": "claude",
+        "profile": "claude",
+        "scope": "project",
+        "project_key": None,
+        "project_paths": (),
+        "name": name,
+        "transport": "stdio",
+        "command": "cmd",
+        "command_hash": None,
+        "args_hash": "args-0",
+        "n_args": 0,
+        "args_op_refs": 0,
+        "args_op_call": False,
+        "env_keys": (),
+        "env_op_refs": 0,
+        "env_passthrough": (),
+        "header_keys": (),
+        "url_host": None,
+        "script": None,
+        "op_dependent": False,
+        "vanta_related": False,
+        "state": State.ACTIVE,
+        "blocked_by": (),
+        "disabled_in": (),
+        "launch_fps": ("fp-0",),
+        "source": "test",
+    }
+    if "path" in kw:
+        kw["project_paths"] = (kw.pop("path"),)
+    if "fp" in kw:
+        kw["launch_fps"] = (kw.pop("fp"),)
+    fields.update(kw)
+    fields["entry_id"] = make_entry_id(
+        fields["client"], fields["profile"], fields["scope"], fields["project_key"], name
+    )
+    return McpEntry(**fields)
