@@ -128,7 +128,7 @@ def test_enabled_four_paths(
     old = entry("s", op_dependent=True, **before)
     new = entry("s", op_dependent=True, **after)
     (change,) = _changes(old, new, claude_project_paths={"claude": frozenset(known)})
-    assert change == EntryChange(new.entry_id, (ChangeKind.ENABLED,), old, new)
+    assert change == EntryChange(new.entry_id, (ChangeKind.ENABLED,), old, new, enabled_in=known)
     assert change.attention
 
 
@@ -202,6 +202,42 @@ def test_disabled_in_uses_own_profile_paths(
         claude_project_paths=known,
     )
     assert kinds == ([(ChangeKind.ENABLED,)] if enabled else [])
+
+
+def test_enabled_in_names_the_projects_turned_on_again() -> None:
+    on = ("/a", "/b", "/c", "/d", "/e")
+    old = entry("u", scope="user", disabled_in=("/gone", "/off", "/other", *on))
+    new = entry("u", scope="user", disabled_in=("/new", "/off"))
+    known = {"claude": frozenset({"/new", "/off", *on}), "claude-work": frozenset({"/other"})}
+    (change,) = _changes(old, new, claude_project_paths=known)
+    assert change.kinds == (ChangeKind.ENABLED, ChangeKind.DISABLED)
+    assert change.enabled_in == on
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "kind"),
+    [
+        # 상태 순위만 오르고, 빠진 경로는 이제 없는 프로젝트다
+        (
+            [entry("u", scope="user", state=State.BLOCKED, disabled_in=("/gone", "/r"))],
+            [entry("u", scope="user", disabled_in=("/r",))],
+            ChangeKind.ENABLED,
+        ),
+        (
+            [entry("u", scope="user", disabled_in=("/gone",))],
+            [entry("u", scope="user", fp="fp-1")],
+            ChangeKind.LAUNCH_CHANGED,
+        ),
+        ([], [entry("u", scope="user", disabled_in=("/r",))], ChangeKind.NEW),
+        ([entry("u", scope="user", disabled_in=("/r",))], [], ChangeKind.REMOVED),
+    ],
+)
+def test_enabled_in_is_empty_for_other_changes(
+    before: list[McpEntry], after: list[McpEntry], kind: ChangeKind
+) -> None:
+    inv = inventory(*after, claude_project_paths={"claude": frozenset({"/r"})})
+    (change,) = diff_inventory(baseline_of(*before), inv).changes
+    assert (change.kinds, change.enabled_in) == ((kind,), ())
 
 
 @pytest.mark.parametrize(

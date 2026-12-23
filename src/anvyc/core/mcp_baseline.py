@@ -219,6 +219,8 @@ class EntryChange:
     kinds: tuple[ChangeKind, ...]
     before: McpEntry | None
     after: McpEntry | None
+    # `/mcp` 끔이 풀린 프로젝트 경로(정렬). state 는 전후가 같아 여기에만 드러난다
+    enabled_in: tuple[str, ...] = ()
 
     @property
     def attention(self) -> bool:
@@ -249,9 +251,11 @@ def diff_inventory(baseline: Baseline | None, inv: Inventory) -> InventoryDiff:
             changes.append(EntryChange(new.entry_id, (added,), None, new))
             continue
         known = inv.claude_project_paths.get(new.profile, frozenset())
-        kinds = _changed_kinds(old, new, known)
+        # 경로가 통째로 사라진 것은 정리이지 다시 켠 것이 아니다(D24)
+        toggled_on = (set(old.disabled_in) - set(new.disabled_in)) & known
+        kinds = _changed_kinds(old, new, toggled_on=bool(toggled_on))
         if kinds:
-            changes.append(EntryChange(new.entry_id, kinds, old, new))
+            changes.append(EntryChange(new.entry_id, kinds, old, new, tuple(sorted(toggled_on))))
 
     present = {e.entry_id for e in inv.entries}
     unread = tuple(prefix for failure in inv.failures for prefix in failure.entry_prefixes)
@@ -262,18 +266,14 @@ def diff_inventory(baseline: Baseline | None, inv: Inventory) -> InventoryDiff:
     return InventoryDiff(tuple(changes), baseline is None)
 
 
-def _changed_kinds(
-    old: McpEntry, new: McpEntry, known_paths: frozenset[str]
-) -> tuple[ChangeKind, ...]:
-    """양쪽에 다 있는 등록의 변화. known_paths 는 그 프로필에 아직 있는 프로젝트 경로다."""
+def _changed_kinds(old: McpEntry, new: McpEntry, *, toggled_on: bool) -> tuple[ChangeKind, ...]:
+    """양쪽에 다 있는 등록의 변화. toggled_on 은 `/mcp` 끔이 풀린 프로젝트가 있는지다."""
     # 저장된 unreadable 은 순위가 없다. 꺼짐으로 봐야 경고가 줄지 않는다
     old_rank = state_rank(old.state) or 0
     new_rank = state_rank(new.state) or 0
-    # 경로가 통째로 사라진 것은 정리이지 다시 켠 것이 아니다(D24)
-    toggled_on = (set(old.disabled_in) - set(new.disabled_in)) & known_paths
     both_off = old.state in OFF_STATES and new.state in OFF_STATES
     found = (
-        (ChangeKind.ENABLED, new_rank > old_rank or bool(toggled_on)),
+        (ChangeKind.ENABLED, new_rank > old_rank or toggled_on),
         # 지문이 빠지기만 한 것은 worktree 삭제 등이라 보지 않는다
         (ChangeKind.LAUNCH_CHANGED, bool(set(new.launch_fps) - set(old.launch_fps))),
         (ChangeKind.OP_ADDED, new.op_dependent and not old.op_dependent),

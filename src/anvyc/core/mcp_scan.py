@@ -153,6 +153,8 @@ class ChangeRow:
     vanta: bool
     state_before: str | None
     state_after: str | None
+    # `/mcp` 끔이 풀린 프로젝트 경로
+    enabled_in: tuple[str, ...]
     needs_confirmation: bool
 
 
@@ -225,15 +227,15 @@ def _entries_to_record(previous: Baseline | None, inv: Inventory) -> dict[str, M
     before = {} if previous is None else previous.entries
     withheld = {e.entry_id for e in inv.entries if e.state is State.UNREADABLE}
     unread = tuple(prefix for failure in inv.failures for prefix in failure.entry_prefixes)
-    closed = {failure.path for failure in inv.failures}
     entries = {k: old for k, old in before.items() if k in withheld or k.startswith(unread)}
     # 못 읽은 파일 아래라도 지금 읽힌 것은 화면에 보인 값으로 기록한다
     for entry in inv.entries:
         if entry.entry_id in withheld:
             continue
         old = before.get(entry.entry_id)
-        # 볼 수 없는 프로젝트에서 끈 기록은 비교에 안 나온다. 말없이 빼면 거기서 다시 켜도 모른다
-        off = set() if old is None else closed.intersection(old.disabled_in)
+        # 비교(diff_inventory)와 같은 기준이다. 거기서 모른다고 넘긴 끔 기록을 빼면 다시 켜져도 모른다
+        known = inv.claude_project_paths.get(entry.profile, frozenset())
+        off = set() if old is None else set(old.disabled_in) - known
         if off:
             entry = replace(entry, disabled_in=tuple(sorted(off.union(entry.disabled_in))))
         entries[entry.entry_id] = entry
@@ -274,6 +276,7 @@ def _row(change: EntryChange) -> ChangeRow:
         vanta=entry.vanta_related,
         state_before=None if change.before is None else change.before.state.value,
         state_after=None if change.after is None else change.after.state.value,
+        enabled_in=tuple(map(printable, change.enabled_in)),
         needs_confirmation=change.attention,
     )
 

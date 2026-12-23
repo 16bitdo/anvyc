@@ -4271,7 +4271,8 @@ def _print_baseline_plan(scan: McpScan, plan: BaselinePlan, *, confirming: bool)
     for header in ("변화", "entry_id", "transport", "실행 파일", "op", "Vanta", "상태(전→후)", "확인"):
         table.add_column(header, no_wrap=True)
     labels = {**CHANGE_LABEL, ChangeKind.FIRST_SEEN: "새로 기록"}
-    for row in plan.rows:
+    rows = plan.rows
+    for row in rows:
         executable = row.executable or "-"
         if row.launch_count > 1:
             executable += f" (외 {row.launch_count - 1}개)"
@@ -4294,6 +4295,10 @@ def _print_baseline_plan(scan: McpScan, plan: BaselinePlan, *, confirming: bool)
     else:
         _print_literal("기준값과 달라진 등록이 없습니다.")
 
+    # `/mcp` 끔을 푼 변화는 상태가 전후로 같아, 경로가 없으면 무엇을 확인하는지 알 수 없다
+    for row in rows:
+        for path in row.enabled_in:
+            _print_literal(f"다시 켜진 프로젝트: {row.entry_id} — {path}")
     for exception in plan.exceptions_to_confirm:
         _print_literal(f"★ 새로 확인할 예외: {exception.describe()}")
     for fingerprint in plan.dropped:

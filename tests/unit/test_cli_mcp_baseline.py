@@ -26,6 +26,7 @@ from anvyc.core.mcp_baseline import (
     BaselineLoad,
     BaselineStatus,
     baseline_path,
+    diff_inventory,
     load_baseline,
     prev_path,
     save_baseline,
@@ -129,6 +130,25 @@ def recorded() -> Baseline:
     load = load_baseline()
     assert load.baseline is not None, load.status
     return load.baseline
+
+
+def set_off(home: Path, project: Path, *names: str) -> None:
+    """서버는 op-srv 하나만 두고, project 에서 `/mcp` 로 꺼 둔 이름을 names 로 바꾼다."""
+    projects = {str(project): {"disabledMcpServers": list(names)}}
+    claude_profile(home, state={"mcpServers": {"op-srv": OP}, "projects": projects})
+
+
+def off_in_one_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder: str = "repo"
+) -> tuple[Path, Path]:
+    """op-srv 를 프로젝트 하나에서만 꺼 둔 기준값이 있는 홈과, 그 프로젝트."""
+    home = _home(tmp_path, monkeypatch)
+    project = home / "dev" / folder
+    project.mkdir(parents=True)
+    set_off(home, project, "op-srv")
+    record_baseline(home, monkeypatch)
+    assert recorded().entries[OP_ID].disabled_in == (str(project),)
+    return home, project
 
 
 def line_with(result: Result, *parts: str) -> str:
@@ -244,6 +264,34 @@ def test_preview_lists_skipped_paths_and_off_direction(
     assert document["skipped_paths"] == [skipped]
     # 둘 다 doctor 에는 나오지 않는다
     assert run_drift(home, monkeypatch) == []
+
+
+@pytest.mark.parametrize(
+    ("folder", "shown"), [("repo", "repo"), ("\x1b[1m[red]", "\\x1b[1m[red]")]
+)
+def test_preview_names_the_project_turned_on_again(
+    folder: str, shown: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """상태는 전후가 같아서, 경로가 없으면 확인하는 사람이 무엇이 켜졌는지 모른다."""
+    home, project = off_in_one_project(tmp_path, monkeypatch, folder)
+    set_off(home, project)
+    add_user_server(home, "added", PLAIN)
+    write_exceptions(home, exception())
+    path = f"{home}/dev/{shown}"
+
+    r = invoke(home, monkeypatch, confirm=never)
+    assert cells(r, OP_ID) == [
+        "켜짐 방향 변화", OP_ID, "stdio", "op", "예", "-", "active → active", "★",
+    ]
+    lines = r.output.splitlines()
+    (table_end,) = [i for i, line in enumerate(lines) if line.startswith("└")]
+    assert lines[table_end + 1] == f"다시 켜진 프로젝트: {OP_ID} — {path}"
+    assert lines[table_end + 2] == f"★ 새로 확인할 예외: {EXCEPTION}"
+    document = json.loads(invoke(home, monkeypatch, "--json", confirm=never).stdout)
+    assert {c["entry_id"]: c["enabled_in"] for c in document["changes"]} == {
+        OP_ID: [path],
+        f"{USER}added": [],
+    }
 
 
 def test_preview_says_when_there_was_nothing_to_compare_with(
@@ -692,27 +740,48 @@ def test_partial_record_keeps_off_records_of_closed_projects(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """못 본 프로젝트의 끔 기록이 빠지면 거기서 다시 켜도 경고가 나지 않는다."""
-    home = _home(tmp_path, monkeypatch)
-    repo = home / "closed" / "repo"
-    repo.mkdir(parents=True)
-
-    def turn_off(*names: str) -> None:
-        projects = {str(repo): {"disabledMcpServers": list(names)}}
-        claude_profile(home, state={"mcpServers": {"op-srv": OP}, "projects": projects})
-
-    turn_off("op-srv")
-    record_baseline(home, monkeypatch)
-    assert recorded().entries[OP_ID].disabled_in == (str(repo),)
-    repo.parent.chmod(0)
+    home, project = off_in_one_project(tmp_path, monkeypatch)
+    project.parent.chmod(0)
     try:
         r = invoke(home, monkeypatch, "--apply", confirm=never)
-        assert r.exit_code == 2 and str(repo) in r.output
+        assert r.exit_code == 2 and str(project) in r.output
         r = invoke(home, monkeypatch, "--apply", "--allow-partial", confirm=never)
         assert r.exit_code == 0
     finally:
-        repo.parent.chmod(0o700)
+        project.parent.chmod(0o700)
     assert run_drift(home, monkeypatch) == []
-    turn_off()
+    set_off(home, project)
+    assert warnings_of(home, monkeypatch) == [f"켜짐 방향 변화: {OP_ID}"]
+
+
+def test_record_keeps_off_records_while_the_folder_is_away(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """없는 폴더는 읽기 실패도 변화도 아니어서, 기록이 끔 기록을 지워도 화면에 나오지 않는다."""
+    home, project = off_in_one_project(tmp_path, monkeypatch)
+    away = project.rename(project.with_name("away"))
+    assert invoke(home, monkeypatch, "--apply", confirm=never).exit_code == 0
+    assert "달라진 등록이 없습니다" in invoke(home, monkeypatch, confirm=never).output
+
+    away.rename(project)
+    assert run_drift(home, monkeypatch) == []
+    set_off(home, project)
+    assert warnings_of(home, monkeypatch) == [f"켜짐 방향 변화: {OP_ID}"]
+    # 확인하고 기록하면 그 경로가 빠져 경고가 끝난다
+    assert invoke(home, monkeypatch, "--apply", confirm=confirmed).exit_code == 0
+    assert recorded().entries[OP_ID].disabled_in == () and run_drift(home, monkeypatch) == []
+
+
+def test_record_keeps_off_records_while_the_project_entry_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home, project = off_in_one_project(tmp_path, monkeypatch)
+    claude_profile(home, state={"mcpServers": {"op-srv": OP}, "projects": {}})
+    assert invoke(home, monkeypatch, "--apply", confirm=never).exit_code == 0
+    assert "달라진 등록이 없습니다" in invoke(home, monkeypatch, confirm=never).output
+
+    # 항목이 끔 기록 없이 다시 생긴다
+    set_off(home, project)
     assert warnings_of(home, monkeypatch) == [f"켜짐 방향 변화: {OP_ID}"]
 
 
@@ -934,6 +1003,7 @@ def test_json_document_shape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
                 "vanta": False,
                 "state_before": "blocked",
                 "state_after": "active",
+                "enabled_in": [],
                 "needs_confirmation": True,
             },
             {
@@ -946,6 +1016,7 @@ def test_json_document_shape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
                 "vanta": False,
                 "state_before": "active",
                 "state_after": None,
+                "enabled_in": [],
                 "needs_confirmation": False,
             },
         ],
@@ -1028,22 +1099,29 @@ def test_plan_without_previous_records_only_what_was_read() -> None:
     assert plan.new_baseline.entries == {seen.entry_id: seen}
 
 
-def test_plan_keeps_off_records_only_for_closed_projects() -> None:
-    old = entry("srv", scope="user", disabled_in=("/h/closed", "/h/gone", "/h/open"))
-    other = entry("other", scope="user", disabled_in=("/h/gone",))
-    now = replace(old, disabled_in=("/h/new", "/h/open"), source="new")
-    now_other = replace(other, disabled_in=(), source="new")
+def test_plan_drops_off_records_only_where_the_comparison_saw_them_turned_on() -> None:
+    """비교가 모른다고 넘긴 경로(못 엶·없어짐·다른 프로필에만 있음)는 이전 기록 그대로 둔다."""
+    kept = ("/h/closed", "/h/gone", "/h/off", "/h/other-profile")
+    old = entry("srv", scope="user", disabled_in=(*kept, "/h/turned-on"))
+    now = replace(old, disabled_in=("/h/new", "/h/off"), source="new")
+    added = entry("added", scope="user", disabled_in=("/h/new",))
     scan = scan_of(
         now,
-        now_other,
-        entry("added", scope="user"),
-        previous=baseline_of(old, other),
+        added,
+        previous=baseline_of(old),
         failures=(ReadFailure("/h/closed", "source", ("claude:claude:local:",)),),
-        claude_project_paths={"claude": frozenset({"/h/new", "/h/open"})},
+        claude_project_paths={
+            "claude": frozenset({"/h/new", "/h/off", "/h/turned-on"}),
+            "claude-work": frozenset({"/h/other-profile"}),
+        },
     )
-    entries = mcp_scan.plan_update(scan, now=NOW).new_baseline.entries
-    assert entries[old.entry_id] == replace(now, disabled_in=("/h/closed", "/h/new", "/h/open"))
-    assert entries[other.entry_id] == now_other
+    recording = mcp_scan.plan_update(scan, now=NOW).new_baseline
+    assert recording.entries == {
+        old.entry_id: replace(now, disabled_in=tuple(sorted((*kept, "/h/new")))),
+        added.entry_id: added,
+    }
+    # 이대로 기록하면 지금은 달라진 것이 없다
+    assert diff_inventory(recording, scan.inventory).changes == ()
 
 
 def test_plan_describes_this_record(monkeypatch: pytest.MonkeyPatch) -> None:
