@@ -195,12 +195,19 @@ def _matches(server: ServerRef, kind: str, value: object, environ: Mapping[str, 
 def _allowed(
     server: ServerRef, entries: list[tuple[str, object]], environ: Mapping[str, str]
 ) -> bool:
-    required = "serverCommand" if server.transport == "stdio" else "serverUrl"
+    values: tuple[str, ...]
+    if server.transport == "stdio":
+        required, values = "serverCommand", server.command_line or ()
+    else:
+        required, values = "serverUrl", () if server.url is None else (server.url,)
     if all(kind != required for kind, _ in entries):
-        required = "serverName"
-    return any(
+        required, values = "serverName", ()
+    if any(
         kind == required and _matches(server, kind, value, environ) for kind, value in entries
-    )
+    ):
+        return True
+    # 여기의 환경변수는 Claude 세션의 것과 다를 수 있어(settings 의 env 등), 못 편 값으로는 막지 않는다
+    return any(_VAR.search(expand_vars(v, environ)) for v in values)
 
 
 def blocked_reasons(

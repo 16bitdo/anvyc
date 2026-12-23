@@ -114,6 +114,36 @@ def test_allowlist_rules() -> None:
     assert blocked_reasons(a, lists(allowed=[]), environ={}, skip_allowlist=True) == ()
 
 
+@pytest.mark.parametrize(
+    ("environ", "reasons"),
+    [({}, ()), ({"MCP_HOST": "bad"}, ("allowlist",)), ({"MCP_HOST": "ok"}, ())],
+)
+def test_allowlist_does_not_block_unexpanded_url(
+    environ: dict[str, str], reasons: tuple[str, ...]
+) -> None:
+    remote = ServerRef("r", "http", None, "https://${MCP_HOST}/mcp")
+    by_url = lists(allowed=[{"serverUrl": "https://ok/*"}])
+    assert blocked_reasons(remote, by_url, environ=environ) == reasons
+
+
+def test_allowlist_does_not_block_unexpanded_command() -> None:
+    stdio = ServerRef("s", "stdio", ("run", "${X}"), None)
+    by_cmd = lists(allowed=[{"serverCommand": ["run", "a"]}])
+    assert blocked_reasons(stdio, by_cmd, environ={}) == ()
+    assert blocked_reasons(stdio, by_cmd, environ={"X": "b"}) == ("allowlist",)
+
+
+def test_unexpanded_variable_does_not_bypass_name_empty_or_deny_lists() -> None:
+    stdio = ServerRef("s", "stdio", ("${X}",), None)
+    remote = ServerRef("r", "http", None, "https://${X}/mcp")
+    for server in (stdio, remote):
+        by_name = lists(allowed=[{"serverName": "other"}])
+        assert blocked_reasons(server, by_name, environ={}) == ("allowlist",)
+        assert blocked_reasons(server, lists(allowed=[]), environ={}) == ("allowlist",)
+        denied = lists([{"serverName": server.name}])
+        assert blocked_reasons(server, denied, environ={}) == ("deny:name",)
+
+
 def test_deny_beats_allow() -> None:
     both = lists([{"serverName": "vanta"}], [{"serverName": "vanta"}])
     assert blocked_reasons(STDIO, both, environ=ENV) == ("deny:name",)
