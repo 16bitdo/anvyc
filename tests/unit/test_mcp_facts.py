@@ -7,7 +7,9 @@ import hashlib
 import json
 import os
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -68,8 +70,16 @@ def test_vanta_related_sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
 def test_op_dependency_signals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     home = fake_home(tmp_path, monkeypatch)
     assert _facts({"command": "op", "args": ["run", "--", "x"]}, home).op_dependent
-    assert _facts({"command": "node", "env": {"T": OP_REF}}, home).env_op_refs == 1
-    assert _facts({"command": "sh", "args": ["-c", "op run -- srv"]}, home).args_op_call
+    assert _facts({"command": "/opt/homebrew/bin/op"}, home).op_dependent
+    env_ref = _facts({"command": "node", "env": {"T": OP_REF}}, home)
+    assert env_ref.env_op_refs == 1
+    assert env_ref.op_dependent
+    arg_ref = _facts({"command": "node", "args": [OP_REF]}, home)
+    assert (arg_ref.args_op_refs, arg_ref.args_op_call) == (1, False)
+    assert arg_ref.op_dependent
+    arg_call = _facts({"command": "sh", "args": ["-c", "op run -- srv"]}, home)
+    assert arg_call.args_op_call
+    assert arg_call.op_dependent
     script = write_text(home / "bin" / "l.sh", "op read a\nop item get b\n")
     facts = _facts({"command": str(script)}, home)
     assert facts.script == ScriptInfo("ok", hashlib.sha256(script.read_bytes()).hexdigest(), 2)
@@ -198,7 +208,8 @@ def test_inspect_script_cases(
         target.chmod(0)
         assert inspect_script(path, [], home) == ScriptInfo("unreadable")
     elif case in ("large", "binary"):
-        data = b"a" * (1024 * 1024 + 1) if case == "large" else b"\0op read x\n"
+        # large 는 첫 읽기(1 MiB+1) 뒤에도 남아야 이어 읽기 해시를 거친다
+        data = b"a" * (2 * 1024 * 1024) + b"tail" if case == "large" else b"\0op read x\n"
         target.write_bytes(data)
         assert inspect_script(path, [], home) == ScriptInfo(
             "ok", hashlib.sha256(data).hexdigest(), None
@@ -217,6 +228,56 @@ def test_inspect_script_cases(
         assert inspect_script(path, [], home) == ScriptInfo("unreadable")
     else:
         assert inspect_script(path + "\0x", [], home) == ScriptInfo("unreadable")
+
+
+@pytest.mark.parametrize(("extra", "op_calls"), [(0, 1), (1, None)])
+def test_script_text_limit_boundary(
+    extra: int, op_calls: int | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = fake_home(tmp_path, monkeypatch)
+    head = b"op read x\n"
+    data = head + b"a" * (1024 * 1024 - len(head) + extra)
+    script = home / "s.sh"
+    script.write_bytes(data)
+    assert inspect_script(str(script), [], home) == ScriptInfo(
+        "ok", hashlib.sha256(data).hexdigest(), op_calls
+    )
+
+
+def test_vanta_related_by_name_and_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = fake_home(tmp_path, monkeypatch)
+    by_name = server_facts("vanta", {"command": "node"}, salt="s", home=home)
+    assert by_name is not None and by_name.vanta_related
+    assert _facts({"command": "/opt/vanta/bin/srv"}, home).vanta_related
+    # 원문을 저장하지 않는 command 도 판정은 원문으로 한다
+    assert _facts({"command": "/opt/My Vanta/srv"}, home).vanta_related
+
+
+def test_launch_fp_components(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = fake_home(tmp_path, monkeypatch)
+    script = write_text(home / "bin" / "l.sh", "echo a\n")
+    # 스크립트 인자로 실행해 command 를 바꿔도 스크립트 성분은 그대로 둔다
+    base: dict[str, object] = {
+        "type": "stdio",
+        "command": "bash",
+        "args": [str(script)],
+        "url": "https://a.example",
+        "env": {"A": "1"},
+    }
+    fp = _facts(base, home).launch_fp
+    changed: list[dict[str, object]] = [
+        {"command": "zsh"},
+        {"args": [str(script), "x"]},
+        {"type": "sse"},
+        {"url": "https://b.example"},
+    ]
+    for change in changed:
+        assert _facts({**base, **change}, home).launch_fp != fp, change
+    assert _facts({**base, "env": {"B": "2"}}, home).launch_fp == fp
+    write_text(script, "echo b\n")
+    assert _facts(base, home).launch_fp != fp
 
 
 def test_script_paths_resolve_home_and_interpreter(
@@ -254,11 +315,27 @@ def test_unprotected_script_access_is_recorded(
     assert str(script) in opened
 
 
+def test_spy_paths_records_pathlib_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened_file = write_text(tmp_path / "opened", "x")
+    read_file = write_text(tmp_path / "read", "x")
+    seen = spy_paths(monkeypatch)
+    # 둘 다 stat 없이 io.open 만 거친다
+    with opened_file.open("rb"):
+        pass
+    read_file.read_text(encoding="utf-8")
+    assert str(opened_file) in seen and str(read_file) in seen
+
+
 @pytest.mark.parametrize("rel", ["Documents/l.sh", "dev/../Documents/l.sh"])
 def test_protected_script_is_not_opened(
     rel: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = fake_home(tmp_path, monkeypatch)
+    # 대상이 있어야 보호가 깨졌을 때 open 까지 간다
+    write_text(home / "Documents" / "l.sh", "op read x\n")
+    (home / "dev").mkdir()
     opened = spy_paths(monkeypatch)
     assert inspect_script(f"{home}/{rel}", [], home) == ScriptInfo("skipped")
     assert not [p for p in opened if "Documents" in p]
@@ -439,6 +516,12 @@ def test_from_dict_rejects_wrong_types(
     entry = _entry({"command": "x"}, home)
     with pytest.raises(ValueError):
         McpEntry.from_dict(entry.entry_id, {**entry.to_dict(), key: value})
+
+
+@pytest.mark.parametrize("data", [None, [], "x", 1])
+def test_from_dict_rejects_non_mapping(data: object) -> None:
+    with pytest.raises(ValueError):
+        McpEntry.from_dict("id", cast("Mapping[str, object]", data))
 
 
 def test_block_exec(monkeypatch: pytest.MonkeyPatch) -> None:

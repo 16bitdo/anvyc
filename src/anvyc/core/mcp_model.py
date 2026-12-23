@@ -181,6 +181,8 @@ class McpEntry:
     @classmethod
     def from_dict(cls, entry_id: str, data: Mapping[str, object]) -> McpEntry:
         """저장된 매핑을 되살린다. 형식이 다르면 ValueError."""
+        if not isinstance(data, Mapping):
+            raise ValueError("등록 항목이 매핑이 아니다")
         project = _get(data, "project")
         project_key: str | None = None
         project_paths: tuple[str, ...] = ()
