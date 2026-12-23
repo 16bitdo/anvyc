@@ -445,6 +445,26 @@ def test_managed_settings_define_servers(tmp_path: Path, monkeypatch: pytest.Mon
     }
 
 
+def test_managed_mcp_wins_over_provided_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = fake_home(tmp_path, monkeypatch)
+    managed = home / "_managed"
+    remote = {"type": "http", "url": "https://mcp.example.com/"}
+    names = ("same", "odd", "kept")
+    provided = write_json(
+        managed / "managed-settings.json", {"managedMcpServers": {n: remote for n in names}}
+    )
+    # 등록으로 볼 수 없는 값은 같은 이름을 가리지 않는다
+    fixed = write_json(managed / "managed-mcp.json", {"mcpServers": {"same": NODE, "odd": 1}})
+    inv = _collect(home)
+    assert {e.name: (e.transport, e.source, len(e.launch_fps)) for e in inv.entries} == {
+        "same": ("stdio", str(fixed), 1),
+        "odd": ("http", str(provided), 1),
+        "kept": ("http", str(provided), 1),
+    }
+
+
 def test_managed_servers_follow_managed_lists_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

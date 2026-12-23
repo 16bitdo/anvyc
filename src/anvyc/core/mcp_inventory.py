@@ -242,8 +242,11 @@ class _Collector:
 
         mcp = self._files.read_json(folder / "managed-mcp.json", "source", "claude:-:managed:")
         servers = [*self._servers(_table(mcp.data, "mcpServers"), mcp.path)]
+        fixed = {s.ref.name for s in servers}
         for name, raw in _table(settings, "managedMcpServers").items():
-            servers += self._servers({name: raw}, _source(documents, "managedMcpServers", name))
+            # 두 곳에 같은 이름이 있으면 Claude 는 managed-mcp.json 의 것만 켠다
+            if name not in fixed:
+                servers += self._servers({name: raw}, _source(documents, "managedMcpServers", name))
         self._add(servers, self._lists(), profile="-", scope="managed")
         plugins = _table(settings, "enabledPlugins")
         self._add_plugins(plugins, documents, profile="-", scope="managed")
