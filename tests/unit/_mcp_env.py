@@ -15,7 +15,7 @@ from typing import Any, NoReturn
 import pytest
 
 from anvyc.core.mcp_baseline import Baseline
-from anvyc.core.mcp_model import McpEntry, State, make_entry_id
+from anvyc.core.mcp_model import Inventory, McpEntry, State, make_entry_id
 
 PLANTED = "PLANTED-MARKER-9c1e"
 OP_REF = "op://vault-x/item-y/field-z"
@@ -248,6 +248,26 @@ def entry(name: str, **kw: Any) -> McpEntry:
         fields["client"], fields["profile"], fields["scope"], fields["project_key"], name
     )
     return McpEntry(**fields)
+
+
+def inventory(*entries: McpEntry, **kw: Any) -> Inventory:
+    """수집 결과. 읽기 실패와 프로젝트 경로는 kw 로 넣는다."""
+    fields: dict[str, Any] = {
+        "entries": entries,
+        "plugins": (),
+        "failures": (),
+        "skipped_paths": (),
+        "claude_project_paths": {},
+    }
+    fields.update(kw)
+    return Inventory(**fields)
+
+
+def baseline_of(*entries: McpEntry, confirmed: frozenset[str] = frozenset()) -> Baseline:
+    """주어진 등록이 기록된 기준값."""
+    return sample_baseline(
+        entries={e.entry_id: e for e in entries}, confirmed_exceptions=confirmed
+    )
 
 
 def sample_baseline(**kw: Any) -> Baseline:

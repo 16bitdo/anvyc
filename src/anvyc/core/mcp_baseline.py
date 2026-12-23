@@ -1,4 +1,4 @@
-"""MCP 등록 기준값 파일 — 머신 로컬 읽기와 원자적 기록.
+"""MCP 등록 기준값 — 머신 로컬 읽기·원자적 기록과, 현재 목록과의 비교.
 
 못 믿을 파일은 `CORRUPT` 로 돌린다. 그러면 비교 쪽이 빈 기준값과 비교해 경고가 줄지 않는다.
 """
@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from anvyc.core.mcp_model import McpEntry
+from anvyc.core.mcp_model import OFF_STATES, Inventory, McpEntry, State, state_rank
 
 SCHEMA = 1
 
@@ -167,3 +167,125 @@ def _text(data: Mapping[str, object], key: str) -> str:
     if not isinstance(value, str):
         raise ValueError(f"{key}: 문자열이 아니다")
     return value
+
+
+class ChangeKind(StrEnum):
+    """기준값과 달라진 종류. 한 항목의 결과는 이 정의 순서로 담는다."""
+
+    FIRST_SEEN = "first-seen"
+    NEW = "new"
+    ENABLED = "enabled"
+    LAUNCH_CHANGED = "launch-changed"
+    OP_ADDED = "op-added"
+    BLOCK_REDUCED = "block-reduced"
+    KEYS_CHANGED = "keys-changed"
+    REMOVED = "removed"
+    DISABLED = "disabled"
+
+
+CHANGE_LABEL: Mapping[ChangeKind, str] = {
+    ChangeKind.FIRST_SEEN: "최초 발견(미확인)",
+    ChangeKind.NEW: "새 등록",
+    ChangeKind.ENABLED: "켜짐 방향 변화",
+    ChangeKind.LAUNCH_CHANGED: "실행 정보 변경",
+    ChangeKind.OP_ADDED: "op 의존 추가",
+    ChangeKind.BLOCK_REDUCED: "차단 겹 줄어듦",
+    ChangeKind.KEYS_CHANGED: "env·헤더 키 변경",
+    ChangeKind.REMOVED: "사라짐",
+    ChangeKind.DISABLED: "꺼짐 방향 변화",
+}
+
+# 주의 대상에 생기면 사람이 확인해야 하는 종류
+WARNING_KINDS: frozenset[ChangeKind] = frozenset({
+    ChangeKind.FIRST_SEEN,
+    ChangeKind.NEW,
+    ChangeKind.ENABLED,
+    ChangeKind.LAUNCH_CHANGED,
+    ChangeKind.OP_ADDED,
+})
+
+
+def is_attention(e: McpEntry) -> bool:
+    """Vanta 관련이거나 op 에 기대면서 꺼져 있지 않은 등록."""
+    off = e.state in OFF_STATES or e.state is State.UNREADABLE
+    return (e.vanta_related or e.op_dependent) and not off
+
+
+@dataclass(frozen=True)
+class EntryChange:
+    """등록 하나의 변화. 새로 생겼으면 before 가, 사라졌으면 after 가 없다."""
+
+    entry_id: str
+    kinds: tuple[ChangeKind, ...]
+    before: McpEntry | None
+    after: McpEntry | None
+
+    @property
+    def attention(self) -> bool:
+        if self.after is None or not is_attention(self.after):
+            return False
+        return not WARNING_KINDS.isdisjoint(self.kinds)
+
+
+@dataclass(frozen=True)
+class InventoryDiff:
+    """비교 결과. changes 는 entry_id 순이다."""
+
+    changes: tuple[EntryChange, ...]
+    first_seen: bool
+
+
+def diff_inventory(baseline: Baseline | None, inv: Inventory) -> InventoryDiff:
+    """현재 목록을 기준값과 비교한다. 기준값이 없으면 전부 최초 발견이다."""
+    before = {} if baseline is None else baseline.entries
+    added = ChangeKind.FIRST_SEEN if baseline is None else ChangeKind.NEW
+    changes: list[EntryChange] = []
+    for new in inv.entries:
+        # 판정을 보류한 항목은 비교하지 않는다(D11)
+        if new.state is State.UNREADABLE:
+            continue
+        old = before.get(new.entry_id)
+        if old is None:
+            changes.append(EntryChange(new.entry_id, (added,), None, new))
+            continue
+        known = inv.claude_project_paths.get(new.profile, frozenset())
+        kinds = _changed_kinds(old, new, known)
+        if kinds:
+            changes.append(EntryChange(new.entry_id, kinds, old, new))
+
+    present = {e.entry_id for e in inv.entries}
+    unread = tuple(prefix for failure in inv.failures for prefix in failure.entry_prefixes)
+    for entry_id, old in before.items():
+        if entry_id not in present and not entry_id.startswith(unread):
+            changes.append(EntryChange(entry_id, (ChangeKind.REMOVED,), old, None))
+    changes.sort(key=lambda c: c.entry_id)
+    return InventoryDiff(tuple(changes), baseline is None)
+
+
+def _changed_kinds(
+    old: McpEntry, new: McpEntry, known_paths: frozenset[str]
+) -> tuple[ChangeKind, ...]:
+    """양쪽에 다 있는 등록의 변화. known_paths 는 그 프로필에 아직 있는 프로젝트 경로다."""
+    # 저장된 unreadable 은 순위가 없다. 꺼짐으로 봐야 경고가 줄지 않는다
+    old_rank = state_rank(old.state) or 0
+    new_rank = state_rank(new.state) or 0
+    # 경로가 통째로 사라진 것은 정리이지 다시 켠 것이 아니다(D24)
+    toggled_on = (set(old.disabled_in) - set(new.disabled_in)) & known_paths
+    both_off = old.state in OFF_STATES and new.state in OFF_STATES
+    found = (
+        (ChangeKind.ENABLED, new_rank > old_rank or bool(toggled_on)),
+        # 지문이 빠지기만 한 것은 worktree 삭제 등이라 보지 않는다
+        (ChangeKind.LAUNCH_CHANGED, bool(set(new.launch_fps) - set(old.launch_fps))),
+        (ChangeKind.OP_ADDED, new.op_dependent and not old.op_dependent),
+        (ChangeKind.BLOCK_REDUCED, both_off and bool(set(old.blocked_by) - set(new.blocked_by))),
+        (
+            ChangeKind.KEYS_CHANGED,
+            (old.env_keys, old.env_passthrough, old.header_keys)
+            != (new.env_keys, new.env_passthrough, new.header_keys),
+        ),
+        (
+            ChangeKind.DISABLED,
+            new_rank < old_rank or bool(set(new.disabled_in) - set(old.disabled_in)),
+        ),
+    )
+    return tuple(kind for kind, hit in found if hit)
