@@ -657,7 +657,9 @@ def _render_finding_group(
         f"  [{_severity_style(max_sev)}]{_severity_glyph(max_sev)}[/] "
         f"[bold]{escape(name)}[/] [dim]({len(rs)})[/]"
     )
-    shown = rs if cap is None else rs[:cap]
+    # 자르기 전에 심각한 것을 앞에 둔다. 안정 정렬이라 같은 수준은 check 가 낸 순서다
+    ordered = sorted(rs, key=lambda r: -r.severity.rank)
+    shown = ordered if cap is None else ordered[:cap]
     for r in shown:
         loc = _short_path(r.location)
         line = f":{r.line}" if r.line else ""

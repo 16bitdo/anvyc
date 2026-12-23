@@ -106,6 +106,30 @@ def test_group_truncation_caps_examples(monkeypatch: pytest.MonkeyPatch) -> None
     assert f"({n})" in out  # 그룹 헤더에 전체 건수 표기
 
 
+def test_group_shows_warning_before_earlier_info(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 점검이 INFO 를 먼저 내도 WARNING 이 cap 뒤로 접히면 안 된다
+    results = [CheckResult("drift", Severity.INFO, f"m{i}") for i in range(3)]
+    results.append(CheckResult("drift", Severity.WARNING, "warn msg", suggestion="do x"))
+    out = _capture_summary(DoctorReport(results=results), monkeypatch)
+    assert "warn msg" in out
+    assert "→ do x" in out
+    assert "… +1 more" in out
+    assert "(4)" in out
+
+
+def test_verbose_group_orders_by_severity_and_keeps_check_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    results = [
+        CheckResult("drift", Severity.INFO, "m0"),
+        CheckResult("drift", Severity.WARNING, "w0"),
+        CheckResult("drift", Severity.INFO, "m1"),
+        CheckResult("drift", Severity.WARNING, "w1"),
+    ]
+    out = _capture_verbose(DoctorReport(results=results), monkeypatch)
+    assert out.index("w0") < out.index("w1") < out.index("m0") < out.index("m1")
+
+
 def test_clean_report_short_circuits(monkeypatch: pytest.MonkeyPatch) -> None:
     out = _capture_summary(DoctorReport(results=[]), monkeypatch)
     assert "clean" in out
