@@ -207,6 +207,11 @@ def _allowed(
     ):
         return True
     # 여기의 환경변수는 Claude 세션의 것과 다를 수 있어(settings 의 env 등), 못 편 값으로는 막지 않는다
+    if required != "serverName":
+        for kind, value in entries:
+            if kind == required:
+                items = value if isinstance(value, list) else [value]
+                values += tuple(str(item) for item in items)
     return any(_VAR.search(expand_vars(v, environ)) for v in values)
 
 

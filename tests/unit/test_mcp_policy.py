@@ -39,6 +39,8 @@ def test_deny_name_and_command_all_reasons() -> None:
 def test_command_match_is_exact_per_argument() -> None:
     longer = lists([{"serverCommand": ["/h/.local/bin/start-vanta-mcp.sh", "--x"]}])
     assert blocked_reasons(STDIO, longer, environ=ENV) == ()
+    with_args = ServerRef("n", "stdio", ("npx", "-y", "pkg"), None)
+    assert blocked_reasons(with_args, lists([{"serverCommand": ["npx"]}]), environ={}) == ()
 
 
 @pytest.mark.parametrize(
@@ -70,6 +72,12 @@ def test_command_match_is_exact_per_argument() -> None:
         ("https://h/a*a", "https://h/a", False),
         ("https://[::1]:8080/*", "http://[::1]:8080/a", False),
         ("http://[::1]:8080/*", "http://[::1]:8080/a", True),
+        # 별표 사이의 조각
+        ("https://h/*mcp*", "https://h/a/mcp/x", True),
+        ("https://h/*mcp*", "https://h/a/x", False),
+        ("https://h/*a*b*", "https://h/b-a", False),
+        # 패턴 호스트 끝의 점
+        ("https://api.vanta.com./*", "https://api.vanta.com/mcp", True),
     ],
 )
 def test_url_matches(pattern: str, url: str, hit: bool) -> None:
@@ -83,6 +91,8 @@ def test_unparsable_url_does_not_match(url: str) -> None:
 
 def test_many_stars_do_not_backtrack() -> None:
     assert url_matches("https://h/" + "*a" * 30, "https://h/" + "a" * 60 + "b") is False
+    # 끝이 `*` 이면 끝 조각에서 걸러지지 않고 가운데 조각 찾기까지 간다
+    assert url_matches("https://h/" + "*a" * 30 + "*", "https://h/" + "a" * 29 + "b" * 30) is False
 
 
 @pytest.mark.parametrize(
@@ -144,6 +154,38 @@ def test_unexpanded_variable_does_not_bypass_name_empty_or_deny_lists() -> None:
         assert blocked_reasons(server, denied, environ={}) == ("deny:name",)
 
 
+@pytest.mark.parametrize(
+    ("environ", "reasons"),
+    [({}, ()), ({"TOOLS": "/opt"}, ()), ({"TOOLS": "/x"}, ("allowlist",))],
+)
+def test_allowlist_does_not_block_unexpanded_command_entry(
+    environ: dict[str, str], reasons: tuple[str, ...]
+) -> None:
+    stdio = ServerRef("s", "stdio", ("/opt/run",), None)
+    by_cmd = lists(allowed=[{"serverCommand": ["/other"]}, {"serverCommand": ["${TOOLS}/run"]}])
+    assert blocked_reasons(stdio, by_cmd, environ=environ) == reasons
+
+
+@pytest.mark.parametrize(
+    ("environ", "reasons"),
+    [({}, ()), ({"BASE": "https://h"}, ()), ({"BASE": "https://x"}, ("allowlist",))],
+)
+def test_allowlist_does_not_block_unexpanded_url_entry(
+    environ: dict[str, str], reasons: tuple[str, ...]
+) -> None:
+    remote = ServerRef("r", "http", None, "https://h/mcp")
+    by_url = lists(allowed=[{"serverUrl": "${BASE}/mcp"}])
+    assert blocked_reasons(remote, by_url, environ=environ) == reasons
+
+
+def test_unexpanded_entry_of_unrequired_kind_does_not_lift_the_block() -> None:
+    stdio = ServerRef("s", "stdio", ("run",), None)
+    mixed = lists(allowed=[{"serverCommand": ["other"]}, {"serverUrl": "${BASE}/mcp"}])
+    assert blocked_reasons(stdio, mixed, environ={}) == ("allowlist",)
+    by_name = lists(allowed=[{"serverName": "${N}"}])
+    assert blocked_reasons(stdio, by_name, environ={}) == ("allowlist",)
+
+
 def test_deny_beats_allow() -> None:
     both = lists([{"serverName": "vanta"}], [{"serverName": "vanta"}])
     assert blocked_reasons(STDIO, both, environ=ENV) == ("deny:name",)
@@ -188,12 +230,25 @@ def test_deny_from_managed_and_user() -> None:
     assert merged.allowed is None
 
 
+def test_allowlists_from_all_sources_are_joined() -> None:
+    merged = merge_access_lists(
+        managed={"allowedMcpServers": [{"serverName": "m"}]},
+        user=[{"allowedMcpServers": [{"serverName": "u"}]}],
+        project=[{"allowedMcpServers": [{"serverName": "p"}]}],
+    )
+    assert merged.allowed == ({"serverName": "m"}, {"serverName": "u"}, {"serverName": "p"})
+
+
 def test_managed_only_allowlist() -> None:  # P6
     managed: dict[str, object] = {
         "allowManagedMcpServersOnly": True,
         "allowedMcpServers": [{"serverName": "m"}],
     }
-    merged = merge_access_lists(managed=managed, user=[{"allowedMcpServers": [{"serverName": "u"}]}])
+    merged = merge_access_lists(
+        managed=managed,
+        user=[{"allowedMcpServers": [{"serverName": "u"}]}],
+        project=[{"allowedMcpServers": [{"serverName": "p"}]}],
+    )
     assert merged.allowed == ({"serverName": "m"},)
 
 
@@ -272,6 +327,12 @@ def test_mcpjson_approval_and_states() -> None:
     assert claude_state(scope="project", name="p", reasons=(), approval=ap) is State.REJECTED
     everything = merge_approvals({"enableAllProjectMcpServers": True})
     assert claude_state(scope="project", name="q", reasons=(), approval=everything) is State.ACTIVE
+    one = merge_approvals({"enabledMcpjsonServers": ["p"]})
+    assert claude_state(scope="project", name="p", reasons=(), approval=one) is State.ACTIVE
+    off_wins = merge_approvals(
+        {"disabledMcpjsonServers": ["p"], "enableAllProjectMcpServers": True}
+    )
+    assert claude_state(scope="project", name="p", reasons=(), approval=off_wins) is State.REJECTED
     none = merge_approvals()
     assert claude_state(scope="project", name="q", reasons=(), approval=none) is State.PENDING
     assert claude_state(scope="project", name="q", reasons=()) is State.PENDING
