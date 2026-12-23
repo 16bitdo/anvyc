@@ -9,12 +9,12 @@ import hmac
 import json
 import re
 import stat
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from anvyc.core.mcp_model import LaunchFacts, ScriptInfo
+from anvyc.core.mcp_model import LaunchFacts, ScriptInfo, printable
 from anvyc.core.mcp_projects import is_protected_path
 
 VANTA_RE = re.compile(r"(?<![a-z])vanta(?![a-z])", re.IGNORECASE)
@@ -104,6 +104,11 @@ def _url_host(url: str | None) -> str | None:
         return None
 
 
+def _shown(names: Iterable[str]) -> tuple[str, ...]:
+    """결과에 담는 이름. 남이 만든 설정의 글자가 화면·저장 파일로 그대로 가지 않게 한다."""
+    return tuple(sorted({printable(n) for n in names}))
+
+
 def _header_keys(raw: Mapping[str, object]) -> tuple[str, ...]:
     keys: set[str] = set()
     for field in ("headers", "http_headers", "env_http_headers"):
@@ -113,7 +118,7 @@ def _header_keys(raw: Mapping[str, object]) -> tuple[str, ...]:
     bearer = _text(raw.get("bearer_token_env_var"))
     if bearer is not None:
         keys.add(bearer)
-    return tuple(sorted(keys))
+    return _shown(keys)
 
 
 def _env_passthrough(raw: Mapping[str, object]) -> tuple[str, ...]:
@@ -125,7 +130,7 @@ def _env_passthrough(raw: Mapping[str, object]) -> tuple[str, ...]:
         name = _text(item.get("name") if isinstance(item, Mapping) else item)
         if name is not None:
             names.add(name)
-    return tuple(sorted(names))
+    return _shown(names)
 
 
 def server_facts(
@@ -149,7 +154,6 @@ def server_facts(
 
     transport = _transport(raw.get("type"), command)
     url_host = _url_host(url)
-    env_keys = tuple(sorted(env))
     env_op_refs = sum(v.startswith("op://") for v in env.values())
     args_op_refs = sum("op://" in a for a in args)
     args_op_call = ARGS_OP_CALL_RE.search(" ".join(args)) is not None
@@ -172,7 +176,8 @@ def server_facts(
         or args_op_call
         or (script is not None and (script.op_calls or 0) > 0)
     )
-    judged = (name, command or "", *args, *env_keys, url_host or "")
+    # 판정과 launch_fp 는 원문으로 한다. 바꾼 글자는 `\x1bvanta` 처럼 단어 경계를 바꾼다
+    judged = (name, command or "", *args, *env, url_host or "")
     launch = [
         shown_command or command_hash,
         args_hash,
@@ -188,11 +193,11 @@ def server_facts(
         n_args=len(args),
         args_op_refs=args_op_refs,
         args_op_call=args_op_call,
-        env_keys=env_keys,
+        env_keys=_shown(env),
         env_op_refs=env_op_refs,
         env_passthrough=_env_passthrough(raw),
         header_keys=_header_keys(raw),
-        url_host=url_host,
+        url_host=None if url_host is None else printable(url_host),
         script=script,
         op_dependent=op_dependent,
         vanta_related=any(is_vanta(t) for t in judged),

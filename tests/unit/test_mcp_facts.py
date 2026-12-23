@@ -324,6 +324,37 @@ def test_odd_values_do_not_raise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert shapes.header_keys == () and shapes.env_passthrough == ()
 
 
+def test_keys_and_host_are_printable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = fake_home(tmp_path, monkeypatch)
+    facts = _facts(
+        {
+            "url": "https://h\x1b\ud800.example/mcp",
+            "env": {"\x1bVANTA_REGION": "v", "K\ud800": "v"},
+            "headers": {"H\x1b": "v", "H\ud800": "v"},
+            "bearer_token_env_var": "B\x1b",
+            "env_vars": ["E\x1b", {"name": "E\ud800"}],
+        },
+        home,
+    )
+    assert facts.env_keys == ("K\\ud800", "\\x1bVANTA_REGION")
+    assert facts.header_keys == ("B\\x1b", "H\\ud800", "H\\x1b")
+    assert facts.env_passthrough == ("E\\ud800", "E\\x1b")
+    assert facts.url_host == "h\\x1b\\ud800.example"
+    json.dumps(dataclasses.asdict(facts), ensure_ascii=False).encode("utf-8")
+    # 판정은 바꾸기 전 글자로 한다. 바꾼 글자에서는 vanta 앞이 `b` 라 놓친다
+    assert facts.vanta_related
+
+
+def test_launch_fp_uses_original_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = fake_home(tmp_path, monkeypatch)
+    raw_host = _facts({"url": "https://h\x1b.example"}, home)
+    literal_host = _facts({"url": "https://h\\x1b.example"}, home)
+    assert raw_host.url_host == literal_host.url_host
+    assert raw_host.launch_fp != literal_host.launch_fp
+
+
 def test_state_rank() -> None:
     assert frozenset({State.BLOCKED, State.DISABLED, State.REJECTED}) == OFF_STATES
     assert [state_rank(s) for s in State] == [2, 1, 1, 0, 0, 0, None]
