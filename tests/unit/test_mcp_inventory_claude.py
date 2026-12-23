@@ -180,7 +180,8 @@ def test_unlistable_profiles_are_a_failure(
     monkeypatch.setattr(mcp_inventory, "discover_claude_settings", refuse)
     inv = _collect(home)
     assert inv.entries == ()
-    assert inv.failures == (ReadFailure(str(denied if named else home), "source", ("claude:",)),)
+    prefixes = ("claude:", "cursor:-:project:")
+    assert inv.failures == (ReadFailure(str(denied if named else home), "source", prefixes),)
 
 
 # --- 차단·허용
@@ -844,7 +845,9 @@ def test_truncated_claude_json_is_source_failure(
     inv = _collect(home)
     assert inv.entries == ()
     assert inv.failures == (
-        ReadFailure(str(home / ".claude.json"), "source", ("claude:claude:",)),
+        ReadFailure(
+            str(home / ".claude.json"), "source", ("claude:claude:", "cursor:-:project:")
+        ),
     )
     assert inv.claude_project_paths == {"claude": frozenset()}
 
@@ -948,7 +951,8 @@ def test_unusable_content_is_read_again_once(
     sleeps: list[float] = []
     inv = _collect(home, sleep=sleeps.append, retry_delay=0.2)
     assert (inv.entries, sleeps) == ((), [0.2])
-    assert inv.failures == (ReadFailure(str(path), "source", ("claude:claude:",)),)
+    prefixes = ("claude:claude:", "cursor:-:project:")
+    assert inv.failures == (ReadFailure(str(path), "source", prefixes),)
 
     def repair(_: float) -> None:
         path.write_bytes(good)
@@ -1205,30 +1209,52 @@ def test_missing_project_dir_is_ignored(tmp_path: Path, monkeypatch: pytest.Monk
         settings={},
         state={
             "mcpServers": {"u": NODE},
-            "projects": {str(gone): record, str(not_folder): record},
+            # 파일 아래 경로는 NotADirectoryError 다
+            "projects": {str(gone): record, str(not_folder): record, f"{not_folder}/x": record},
         },
     )
     inv = _collect(home)
+    # 없는 프로젝트는 읽기 실패가 아니다
+    assert inv.failures == ()
     assert _states(inv) == {"claude:claude:user:-:u": State.ACTIVE}
     assert inv.entries[0].disabled_in == ()
     assert (inv.claude_project_paths, inv.skipped_paths) == ({"claude": frozenset()}, ())
 
 
 @needs_permissions
-def test_project_below_closed_folder_is_ignored(
+def test_project_below_closed_folder_is_a_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = fake_home(tmp_path, monkeypatch)
     repo, key = _repo(home)
     projects = {str(repo): {"mcpServers": {"l": NODE}}}
-    claude_profile(home, settings={}, state={"mcpServers": {"u": NODE}, "projects": projects})
+    for dirname in (".claude", ".claude-team"):
+        claude_profile(
+            home, dirname, settings={}, state={"mcpServers": {"u": NODE}, "projects": projects}
+        )
     repo.parent.chmod(0)
     try:
         closed = _collect(home)
     finally:
         repo.parent.chmod(0o700)
-    assert (list(_states(closed)), closed.failures) == (["claude:claude:user:-:u"], ())
-    assert closed.claude_project_paths == {"claude": frozenset()}
+    assert list(_states(closed)) == [
+        "claude:claude-team:user:-:u",
+        "claude:claude:user:-:u",
+    ]
+    assert closed.failures == (
+        ReadFailure(
+            str(repo),
+            "source",
+            (
+                "claude:claude:local:",
+                "claude:claude:project:",
+                "cursor:-:project:",
+                "claude:claude-team:local:",
+                "claude:claude-team:project:",
+            ),
+        ),
+    )
+    assert closed.claude_project_paths == {"claude": frozenset(), "claude-team": frozenset()}
     assert f"claude:claude:local:{key}:l" in _states(_collect(home))
 
 
@@ -1302,6 +1328,8 @@ def test_odd_characters_do_not_stop(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         ("local", "l", State.ACTIVE),
     }
     assert inv.skipped_paths == ("", "rel/r")
+    # NUL·서로게이트가 든 경로는 있을 수 없으므로 없는 프로젝트다
+    assert inv.failures == ()
 
 
 def _reversed_keys(value: Any) -> Any:

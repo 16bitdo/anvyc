@@ -68,6 +68,73 @@ def claude_profile(
     return profile
 
 
+CODEX = """
+[mcp_servers.vanta]
+command = "/h/.local/bin/start-vanta-mcp.sh"
+enabled = false
+[mcp_servers.anvyc]
+command = "anvyc"
+args = ["mcp", "serve"]
+env_vars = ["A", { name = "B" }]
+[mcp_servers.remote]
+url = "https://r.example/mcp"
+bearer_token_env_var = "TOK"
+"""
+
+
+def full_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """주의 대상(켜진 Vanta·켜진 op 의존)과 읽기 실패가 없는 보통 머신. 네 클라이언트가 다 있다."""
+    home = fake_home(tmp_path, monkeypatch)
+    script = write_text(
+        home / ".local" / "bin" / "start-vanta-mcp.sh",
+        f"#!/bin/sh\nop read '{OP_REF}'\nop item get item-y\n",
+    )
+    vanta = {"command": str(script)}
+    deny: list[dict[str, object]] = [{"serverName": "vanta"}, {"serverCommand": [str(script)]}]
+    planted = {
+        "planted-stdio": {
+            # 공백이 든 command 는 원문 대신 해시로 남는다
+            "command": f"run {PLANTED}",
+            "args": [PLANTED, OP_REF],
+            "env": {"SAMPLE_PLAIN": PLANTED, "SAMPLE_REF": OP_REF},
+        },
+        "planted-http": {
+            "type": "http",
+            "url": f"https://h.example/{PLANTED}?q={OP_REF}",
+            "headers": {"X-Sample": PLANTED, "X-Ref": OP_REF},
+        },
+    }
+    plain: dict[str, object] = {"command": "node", "env": {"SAMPLE_PLAIN": PLANTED}}
+
+    repo = home / "dev" / "repo"
+    (repo / ".git").mkdir(parents=True)
+    write_json(repo / ".mcp.json", {"mcpServers": {"build": plain}})
+    write_json(repo / ".cursor" / "mcp.json", {"mcpServers": {"lint": plain}})
+    write_text(repo / ".codex" / "config.toml", '[mcp_servers.check]\ncommand = "node"\n')
+
+    claude_profile(
+        home,
+        settings={"deniedMcpServers": [*deny, *({"serverName": n} for n in planted)]},
+        state={
+            "mcpServers": {"vanta": vanta, **planted},
+            "projects": {str(repo): {"enabledMcpjsonServers": ["build"]}},
+        },
+    )
+    claude_profile(
+        home,
+        ".claude-team",
+        settings={"deniedMcpServers": deny},
+        state={"mcpServers": {"vanta": vanta}},
+    )
+    write_text(
+        home / ".codex" / "config.toml",
+        f'{CODEX}[projects."{repo}"]\ntrust_level = "trusted"\n',
+    )
+    write_json(home / ".cursor" / "mcp.json", {"mcpServers": {"docs": plain}})
+    write_json(home / "_desktop.json", {"mcpServers": {"files": plain}})
+    return home
+
+
 def block_exec(monkeypatch: pytest.MonkeyPatch) -> None:
     def refuse(*args: object, **kwargs: object) -> NoReturn:
         raise AssertionError("외부 명령을 실행하면 안 된다")
