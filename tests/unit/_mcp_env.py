@@ -14,6 +14,7 @@ from typing import Any, NoReturn
 
 import pytest
 
+from anvyc.core.mcp_baseline import Baseline
 from anvyc.core.mcp_model import McpEntry, State, make_entry_id
 
 PLANTED = "PLANTED-MARKER-9c1e"
@@ -247,3 +248,19 @@ def entry(name: str, **kw: Any) -> McpEntry:
         fields["client"], fields["profile"], fields["scope"], fields["project_key"], name
     )
     return McpEntry(**fields)
+
+
+def sample_baseline(**kw: Any) -> Baseline:
+    """등록 하나가 든 기준값. 필드는 kw 로 바꾼다."""
+    one = entry("sample")
+    fields: dict[str, Any] = {
+        "salt": "salt-0",
+        "created_at": "2026-12-16T00:00:00Z",
+        "updated_at": "2026-12-16T00:00:00Z",
+        "anvyc_version": "0.0.0",
+        "hostname": "testhost",
+        "entries": {one.entry_id: one},
+        "confirmed_exceptions": frozenset(),
+    }
+    fields.update(kw)
+    return Baseline(**fields)
