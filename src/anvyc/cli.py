@@ -17,7 +17,9 @@ import typer
 import typer._click as click  # vendored Click — TyperGroup.get_command 시그니처가 typer._click 타입 (mypy override 호환)
 from rich.console import Console
 from rich.markup import escape
+from rich.measure import Measurement
 from rich.table import Table
+from rich.text import Text
 from typer.core import TyperGroup
 
 from anvyc import __version__, build_commit
@@ -102,6 +104,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from anvyc.core.aws_config_edit import ProfileEditResult
+    from anvyc.core.mcp_scan import BaselinePlan, McpScan
     from anvyc.core.project_doctor import ProjectDoctorReport
     from anvyc.core.project_roots_edit import ProjectsEditResult
 
@@ -4237,6 +4240,158 @@ def mcp_status(
         table.add_row(r.ide, r.scope, _short_home(r.path), anvyc_cell, command_cell, others)
 
     console.print(table)
+
+
+def _print_literal(text: str, style: str = "") -> None:
+    """파일에서 온 글자가 섞인 한 줄을 적힌 그대로 보인다.
+
+    문자열로 넘기면 rich 가 `[red]` 같은 마크업과 `:key:` 같은 그림 문자 이름을 바꾸고, `escape` 는
+    마크업만 막는다. 그래서 Text 로 넘긴다. 좁은 터미널에서도 줄을 나누지 않는다.
+    """
+    from anvyc.core.mcp_model import printable
+
+    console.print(Text(printable(text), style=style), soft_wrap=True)
+
+
+def _print_baseline_plan(scan: McpScan, plan: BaselinePlan, *, confirming: bool) -> None:
+    """기준값과의 차이와 기록될 내용을 보인다. 사람은 여기에 보인 것만 확인할 수 있다."""
+    from anvyc.core.mcp_baseline import CHANGE_LABEL, BaselineStatus, ChangeKind
+
+    missing = {
+        BaselineStatus.ABSENT: "기준값 없음",
+        BaselineStatus.VANISHED: "기준값 사라짐",
+        BaselineStatus.CORRUPT: "기준값 손상",
+    }.get(scan.load.status)
+    if missing is not None:
+        _print_literal(f"{missing}: 이전 기록과 확인된 예외 없이 비교합니다.")
+    if confirming:
+        _print_literal("다음 항목을 확인된 상태로 기록합니다", "bold yellow")
+
+    table = Table()
+    for header in ("변화", "entry_id", "transport", "실행 파일", "op", "Vanta", "상태(전→후)", "확인"):
+        table.add_column(header, no_wrap=True)
+    labels = {**CHANGE_LABEL, ChangeKind.FIRST_SEEN: "새로 기록"}
+    for row in plan.rows:
+        executable = row.executable or "-"
+        if row.launch_count > 1:
+            executable += f" (외 {row.launch_count - 1}개)"
+        cells = (
+            " · ".join(labels[kind] for kind in row.kinds),
+            row.entry_id,
+            row.transport,
+            executable,
+            "예" if row.op_dependent else "-",
+            "예" if row.vanta else "-",
+            f"{row.state_before or '-'} → {row.state_after or '-'}",
+            "★" if row.needs_confirmation else "",
+        )
+        table.add_row(*map(Text, cells))
+    if table.row_count:
+        # 확인할 대상이 `…` 로 잘리지 않게, 폭을 터미널이 아니라 내용에 맞춘다
+        unlimited = console.options.update(width=sys.maxsize)
+        table.width = Measurement.get(console, unlimited, table).maximum
+        console.print(table, soft_wrap=True)
+    else:
+        _print_literal("기준값과 달라진 등록이 없습니다.")
+
+    for exception in plan.exceptions_to_confirm:
+        _print_literal(f"★ 새로 확인할 예외: {exception.describe()}")
+    for fingerprint in plan.dropped:
+        _print_literal(f"빠질 예외(지문): {fingerprint}")
+    for path in plan.skipped_paths:
+        _print_literal(f"건너뛴 경로(열지 않음): {path}")
+    roles = {"source": "원본", "state": "상태 파일", "exceptions": "홈 설정"}
+    for failure in plan.failures:
+        _print_literal(f"읽지 못한 파일({roles[failure.role]}): {failure.path}")
+    _print_literal(f"기록될 항목: {len(plan.new_baseline.entries)}건")
+
+
+@mcp_app.command("baseline")
+def mcp_baseline_cmd(
+    apply_changes: bool = typer.Option(
+        False,
+        "--apply",
+        help="기본 미리보기. --apply 시 지금 등록을 기준값으로 기록한다. "
+        "★ 항목이 있으면 터미널에서 사람의 확인을 받는다.",
+    ),
+    json_out: bool = typer.Option(False, "--json", help="기계 가독 JSON 출력."),
+    allow_partial: bool = typer.Option(
+        False,
+        "--allow-partial",
+        help="읽지 못한 파일이 있어도 기록한다. 그 파일의 등록은 이전 기록을 그대로 둔다.",
+    ),
+) -> None:
+    """이 머신의 MCP 등록을 기준값과 비교하고, --apply 시 기준값으로 기록한다.
+
+    종료 코드: 0 정상, 1 저장 실패 등, 2 읽지 못한 파일이 있어 기록하지 않음,
+    3 사람의 확인을 받지 못해 기록하지 않음.
+    """
+    from anvyc.core import human_confirm, mcp_scan
+    from anvyc.core.mcp_baseline import save_baseline
+
+    scan = mcp_scan.build_scan()
+    plan = mcp_scan.plan_update(scan, now=mcp_scan.utc_now())
+    incomplete = bool(plan.failures) and not allow_partial
+
+    def report(*, applied: bool = False, refused: str | None = None) -> None:
+        """--json 의 문서. 표준 출력에 하나만 나가도록 끝나는 길마다 한 번 부른다."""
+        if json_out:
+            document = mcp_scan.plan_to_json(
+                plan, status=scan.load.status, applied=applied, refused=refused
+            )
+            typer.echo(jsonlib.dumps(document, ensure_ascii=False, indent=2))
+
+    if not json_out:
+        confirming = apply_changes and not incomplete and plan.needs_confirmation
+        _print_baseline_plan(scan, plan, confirming=confirming)
+
+    if not apply_changes:
+        report()
+        if not json_out:
+            if incomplete:
+                how = "읽지 못한 파일이 있어 이대로는 기록하지 않습니다."
+            elif plan.needs_confirmation:
+                how = (
+                    "★ 는 사람이 확인해야 기록합니다: "
+                    "사용자가 Claude·Codex 밖의 터미널에서 `--apply` 를 붙여 실행해야 합니다."
+                )
+            else:
+                how = "기록하려면 `--apply` 를 붙여 실행하세요."
+            _print_literal(f"미리보기라 파일을 쓰지 않았습니다. {how}")
+        return
+
+    if incomplete:
+        report(refused="read-failure")
+        if not json_out:
+            print_error(
+                "읽지 못한 파일이 있어 기록하지 않았습니다. "
+                "위에 적은 파일을 읽을 수 있게 고친 뒤 다시 실행하세요."
+            )
+        raise typer.Exit(code=2)
+
+    if plan.needs_confirmation:
+        if json_out:
+            # 기계 출력에는 사람이 답할 수 없다
+            report(refused="human-confirmation")
+            raise typer.Exit(code=3)
+        result = human_confirm.confirm_by_code(plan.confirm_items)
+        if result.outcome is not human_confirm.ConfirmOutcome.CONFIRMED:
+            for line in human_confirm.refusal_text(result).splitlines():
+                _print_literal(line)
+            raise typer.Exit(code=3)
+
+    try:
+        # 다시 읽지 않고 화면에 보인 계획을 저장한다. 그 사이의 변화는 다음 doctor 가 알린다
+        save_baseline(plan.new_baseline, scan.load.path)
+    except OSError as e:
+        report()
+        print_error(
+            f"기준값을 저장하지 못했습니다: {e}", console=Console(stderr=True) if json_out else None
+        )
+        raise typer.Exit(code=1) from e
+    report(applied=True)
+    if not json_out:
+        _print_literal(f"기록함: {len(plan.new_baseline.entries)}건 → {scan.load.path}")
 
 
 @guard_app.command("install")

@@ -215,6 +215,39 @@ anvyc mcp status
 Manual 설정 (custom wrapper path 사용 시) 도 가능 — `~/.claude/mcp.json` 또는
 `~/.cursor/mcp.json` 에 직접 JSON 작성. 상세: [docs/mcp-integration.md](./docs/mcp-integration.md).
 
+#### MCP 등록 기준값 (`anvyc mcp baseline`, v0.26.0+)
+
+Claude Code · Codex · Cursor · Claude Desktop 에 등록된 MCP 서버를 기준값으로 적어 두면, 그 뒤에
+달라진 등록을 `anvyc doctor` 가 알린다. 설정 파일만 읽고 MCP 서버나 `op` 는 실행하지 않는다.
+
+| doctor check | 알리는 것 |
+|---|---|
+| `mcp-registration-drift` | 기준값과 달라진 등록. Vanta 서버나 `op`(1Password CLI)를 쓰는 서버가 새로 생기거나 켜지거나 실행 정보가 바뀌면 WARNING |
+| `vanta-local-mcp` | 로컬에서 실행되는 Vanta MCP 서버가 켜져 있으면 WARNING. 기준값이 없어도 판정한다 |
+
+처음 한 번은 미리보기로 확인한 뒤 기록한다. 등록을 바꾼 뒤에도 같은 순서로 다시 기록한다.
+
+```bash
+# 1) 미리보기 — 기준값과의 차이와 기록될 항목 수를 보인다. 파일을 쓰지 않는다
+anvyc mcp baseline
+
+# 2) 기록 — 1) 의 '확인' 칸에 ★ 가 있으면 사용자가 Claude·Codex 밖의 터미널에서 직접 실행한다
+anvyc mcp baseline --apply
+
+# 3) 두 점검의 결과 확인
+anvyc doctor --only mcp-registration-drift --only vanta-local-mcp
+```
+
+- 표의 `entry_id` 는 `클라이언트:프로필:범위:프로젝트:이름` 이다. 예: `claude:claude-work:user:-:docs`.
+- `★` 는 기록하면 경고가 사라지는 변화와 새로 적은 승인 예외다. 사람이 화면의 확인 코드 4글자를
+  입력해야 기록하고, 확인을 받지 못하면 종료 코드 3 으로 끝난다.
+- 읽지 못한 설정 파일이 있으면 기록하지 않고 종료 코드 2 로 끝난다. `--allow-partial` 을 붙이면 그
+  파일의 등록은 이전 기록을 그대로 두고 나머지를 기록한다.
+- 승인 예외(`~/.anvyc/anvyc.yaml` 의 `doctor.mcp_exceptions`,
+  [형식](./docs/superpowers/specs/2026-12-15-mcp-registration-baseline-design.md#8-승인-예외-설정-d7))도
+  이렇게 기록해야 적용된다. 내용을 고치면 다시 기록한다.
+- 기준값에는 env 값·실행 인자·헤더 값을 저장하지 않는다. 위치는 [§7](#7-디렉터리-구조) 참고.
+
 ### 5.6 개발 설치 (contributor)
 
 ```bash
@@ -331,6 +364,7 @@ anvyc/
 - `.anvyc/` — 프로젝트 루트의 backup / snapshot / sync state
 - `~/.anvyc-secrets/` — 분리된 secret 영역 (1Password ref / SOPS)
 - `~/.config/anvyc/cost/` — CP-13 cost cache (raw daily / aggregate / fx / pricing)
+- `~/.config/anvyc/state/mcp-baseline.json` — MCP 등록 기준값 (직전 기록은 같은 폴더의 `.prev`, 폴더는 `ANVYC_STATE_DIR` 로 변경)
 - `~/.claude*/.work-cwd-cache` — CP-12 work-cwd cache (schema v1)
 - `~/.config/cc-inspect/cost-window.json` — CP-13 6h rolling window (ccinspector owner, DESIGN §38.5)
 
@@ -390,6 +424,9 @@ anvyc runs {summary|list}      # anvyx(L4) run-record 원장 집계 — read-onl
 
 # --- MCP / Git / SOPS ---
 anvyc serve --mcp              # MCP server (8 read-only tool, Claude Code/Cursor 직접 호출, v0.9.0+)
+anvyc mcp baseline             # MCP 등록과 기준값의 차이 미리보기 — 파일을 쓰지 않는다 (v0.26.0+)
+anvyc mcp baseline --apply     # 지금 등록을 기준값으로 기록 (★ 항목은 사람이 터미널에서 확인)
+anvyc mcp baseline --json      # 미리보기를 기계 가독 JSON 으로 (--apply 와 함께 쓰면 기록 결과)
 anvyc git {init|status|commit|push}
 anvyc sops {encrypt|decrypt|rotate-keys}
 ```
