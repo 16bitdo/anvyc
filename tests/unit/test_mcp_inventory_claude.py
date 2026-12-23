@@ -954,9 +954,11 @@ def test_permission_errors_are_failures(tmp_path: Path, monkeypatch: pytest.Monk
         folder.mkdir()
         folder.chmod(0)
     sleeps: list[float] = []
-    inv = _collect(home, sleep=sleeps.append)
-    for folder in folders:
-        folder.chmod(0o700)
+    try:
+        inv = _collect(home, sleep=sleeps.append)
+    finally:
+        for folder in folders:
+            folder.chmod(0o700)
     local, project = f"claude:claude:local:{key}:", f"claude:claude:project:{key}:"
     assert set(inv.failures) == {
         ReadFailure(str(home / "_managed" / "managed-settings.json"), "state", ("claude:",)),
@@ -1164,6 +1166,24 @@ def test_missing_project_dir_is_ignored(tmp_path: Path, monkeypatch: pytest.Monk
     assert _states(inv) == {"claude:claude:user:-:u": State.ACTIVE}
     assert inv.entries[0].disabled_in == ()
     assert (inv.claude_project_paths, inv.skipped_paths) == ({"claude": frozenset()}, ())
+
+
+@needs_permissions
+def test_project_below_closed_folder_is_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = fake_home(tmp_path, monkeypatch)
+    repo, key = _repo(home)
+    projects = {str(repo): {"mcpServers": {"l": NODE}}}
+    claude_profile(home, settings={}, state={"mcpServers": {"u": NODE}, "projects": projects})
+    repo.parent.chmod(0)
+    try:
+        closed = _collect(home)
+    finally:
+        repo.parent.chmod(0o700)
+    assert (list(_states(closed)), closed.failures) == (["claude:claude:user:-:u"], ())
+    assert closed.claude_project_paths == {"claude": frozenset()}
+    assert f"claude:claude:local:{key}:l" in _states(_collect(home))
 
 
 # --- 이상한 모양과 결과의 순서

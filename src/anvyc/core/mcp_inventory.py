@@ -314,7 +314,7 @@ class _Collector:
         if path not in self._projects:
             home = self._paths.home
             skipped = is_skipped_project(path, home)
-            # Path.is_dir 는 3.11·3.12 에서 권한 오류를 그대로 낸다
+            # Path.is_dir 는 3.13 까지 권한 오류를 그대로 낸다
             known = skipped or os.path.isdir(path)
             self._projects[path] = (
                 _Project(path, project_key(path, home), skipped) if known else None
