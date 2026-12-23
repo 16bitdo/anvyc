@@ -3,7 +3,7 @@ design_version: 0.4
 project: anvyc
 role: devops-engineer
 status: active
-last_updated: 2026-10-12
+last_updated: 2026-12-23
 scope:
   in: [environment observation, configuration recovery, read-only run aggregation]
   out: [agent execution, semantic artifact quality guarantees]
@@ -1570,6 +1570,112 @@ prompt 용 한 줄로 출력한다. `project show` 를 매번 실행하지 않�
 
 `prompt` 자체는 어떤 파일도 쓰지 않으며 secret 을 출력하지 않는다 — apply/backup
 경로의 secret 정책(§13)과 직교한다.
+
+### 27.10 MCP 등록 기준값과 Vanta 접근 경로 점검
+
+이 머신의 MCP 등록을 설정 파일에서 읽는다. 사람이 기록한 기준값과 비교하고, Vanta 접근 경로를 판정한다. 결정 당시의 배경과 근거는 [설계 문서](./docs/superpowers/specs/2026-12-15-mcp-registration-baseline-design.md)에 있다. 지금 동작은 이 절이 기준이다.
+
+수집·두 점검·미리보기는 파일을 쓰지 않고, 외부 명령(`op`·MCP 서버 포함)을 실행하지 않는다. 쓰기는 `anvyc mcp baseline --apply` 의 기준값과 `.prev` 뿐이다.
+
+| 모듈 (`src/anvyc/`) | 하는 일 |
+|---|---|
+| `core/mcp_model.py` · `core/mcp_facts.py` | 공통 모델 · 등록 원본에서 저장 가능한 사실 뽑기, 실행 스크립트 조사 |
+| `core/mcp_files.py` | 원본 파일을 한 번씩만 읽고 실패를 모음(실패하면 한 번 다시 읽음) |
+| `core/mcp_projects.py` · `core/mcp_policy.py` | 프로젝트 경로·식별자·합치기 · Claude 차단·허용·승인 판정 |
+| `core/mcp_inventory.py` | Claude·Codex·Cursor·Claude Desktop 을 읽어 목록으로 모음 |
+| `core/mcp_exceptions.py` · `core/mcp_baseline.py` | 승인 예외 · 기준값 읽기·기록·비교 |
+| `core/mcp_scan.py` · `core/human_confirm.py` | 점검과 기록 명령이 함께 쓰는 스캔·기록 계획(doctor 한 번에 스캔 한 번) · 사람 확인 |
+| `checks/mcp_registration_drift.py` · `checks/vanta_local_mcp.py` · `cli.py` | 두 점검 · `anvyc mcp baseline` |
+
+**저장하는 사실**: 클라이언트·프로필·범위·프로젝트·서버 이름, transport, 실행 파일 문자열(`^[\w./~@+-]+$` 에 안 맞으면 솔트 해시), args 의 솔트 해시·개수, env·헤더의 키 이름(Codex `env_vars`·`bearer_token_env_var` 의 변수 이름 포함), `op://` 개수, `op` 의존·Vanta 여부, URL 호스트, 실행 스크립트의 sha256·`op` 호출 수, 상태·차단 사유·끔 기록 경로·실행 정보 지문, 읽은 파일 경로. 기록 시각·버전·호스트 이름·솔트·확인한 예외의 지문도 둔다.
+**저장하지 않는 값**: env 값, args 원문, 헤더 값, URL 경로·쿼리, `op://` 참조 원문, 패턴에 안 맞는 `command` 원문.
+
+**실효 상태**: `blocked`·`disabled`·`rejected`(꺼짐) < `pending`·`unknown`(대기) < `active`. `unreadable` 은 순위 밖의 판정 보류다. Claude 의 상태 파일(관리형·프로필·프로젝트 설정)을 못 읽으면 그 파일이 정하는 항목이 `unreadable` 이 된다. 등록이 든 파일을 못 읽으면 항목 없이 "읽기 실패" 만 남는다. Claude 는 차단 → `.mcp.json` 승인 → `/mcp` 끔(local) 순서로 판정한다. user 범위의 끔은 상태 대신 `disabled_in` 에 프로젝트 경로로 적는다. Codex 는 `enabled = false` 만 `disabled` 이고, Cursor·Desktop 은 늘 `unknown` 이다.
+
+**Claude 판정의 해석** (공식 문서 확인 기준)
+
+- 프로젝트 `.claude/settings*.json` 의 `deniedMcpServers` 는 차단으로 세지 않는다. 관리형·프로필 설정의 차단만 센다. 허용 목록·`.mcp.json` 승인·`enabledPlugins` 는 프로젝트 것도 읽는다.
+- `serverCommand` 는 양쪽의 `${VAR}`·`${VAR:-기본값}` 을 현재 env 로 편 뒤 완전 일치로 본다. 끝내 못 편 값이 있으면 허용 목록으로는 막지 않는다.
+- `serverUrl` 은 `*` 와일드카드다. 호스트는 대소문자를 무시하고 경로는 구분한다. 호스트에 `*` 가 없고 포트를 안 적은 패턴은 기본 포트만 맞는다.
+- 관리형 설정은 macOS `/Library/Application Support/ClaudeCode/`, Linux `/etc/claude-code/` 에서 읽는다. `managed-settings.json` 에 `managed-settings.d/*.json` 을 이름순으로 합친다. 관리형 등록(`profile="-"`)에는 허용 목록을 적용하지 않는다.
+
+**기준값 비교** — 기본 위치는 `~/.config/anvyc/state/mcp-baseline.json`(`ANVYC_STATE_DIR` 로 폴더 변경, 파일 0600·폴더 0700, `.prev` 한 세대)이다. "주의 대상" 은 Vanta 관련이거나 `op` 의존이면서 꺼짐·`unreadable` 이 아닌 등록이다.
+
+| `mcp-registration-drift` 의 변화 | 주의 대상 | 그 밖 |
+|---|---|---|
+| 새 등록 · 켜짐 방향 변화 · 실행 정보 변경 · `op` 의존 추가 | WARNING | INFO |
+| 최초 발견(기준값 상태가 `ok` 가 아님) | WARNING (항목마다) | INFO 1건으로 묶음 |
+| 차단 겹 줄어듦 · env·헤더 키 변경 · 사라짐 | INFO | INFO |
+| 꺼짐 방향 변화 | 보고 안 함 | 보고 안 함 |
+| 읽지 못한 원본·상태 파일 | INFO 파일당 1건 | INFO 파일당 1건 |
+
+| 기준값 상태 | 조건 | 판정 |
+|---|---|---|
+| `ok` | 읽었다 | 기준값과 비교 |
+| `absent` | 기준값도 `.prev` 도 없다 | 전부 최초 발견 |
+| `vanished` | 기준값은 없고 `.prev` 는 있다 | 전부 최초 발견 + WARNING "기준값 사라짐" |
+| `corrupt` | 있는데 못 쓴다(깨짐·권한·모르는 `schema`) | 전부 최초 발견 + WARNING "기준값 손상" |
+
+`ok` 가 아니면 확인한 예외도 없는 것으로 본다. 그래서 기준값을 지우거나 망가뜨려도 주의 대상의 WARNING 은 줄지 않는다.
+
+**Vanta 접근 경로** — 이름·command·args·env 키 이름·URL 호스트에 `vanta` 가 단어로 있으면 대상이다(대소문자 무시, `vantage` 는 제외). 기준값 비교는 같은 저장소의 worktree 를 합친 항목(`Inventory.entries`)으로 하고, Vanta 점검은 합치기 전 등록(`Inventory.registrations`)을 로컬과 원격(http·sse)으로 나눠 판정한다.
+
+| `vanta-local-mcp` 의 상황 | 수준 |
+|---|---|
+| 로컬 등록이 `active`·`pending`·`unknown` | WARNING (기준값이 없어도) |
+| Claude 로컬 등록이 `blocked` 이고 `deny:*` 사유가 1개 | INFO "차단이 한 겹만 남음" |
+| 그 밖의 꺼진 등록 | 보고 안 함 |
+| 원격 등록이 켜짐 · `vanta@…` 플러그인이 켜짐 | INFO "접근 경로 아님" |
+| 확인한 예외에 일치 | INFO "승인 예외" (위의 WARNING·INFO 대신) |
+| `unreadable` 항목 · 읽지 못한 파일 | INFO "미확인" |
+| 작업 폴더 설정의 예외 · 못 읽은 홈 설정 | INFO |
+
+**승인 예외** — `~/.anvyc/anvyc.yaml` 이나 같은 폴더의 `anvyc.<hostname>.yaml` 에 적는다. 작업 폴더 설정의 예외는 무시한다.
+
+```yaml
+doctor:
+  mcp_exceptions:
+    - client: claude                         # 필수: claude·codex·cursor·claude-desktop
+      profile: claude-work                   # 선택 — 없으면 모든 프로필
+      plugin: vanta@claude-plugins-official  # plugin(claude 만) 과 name 중 정확히 하나
+      # name: vanta                          # MCP 등록 이름
+      # scope: user                          # 선택: user·local·project·managed
+      # project: /abs/path                   # 선택: 절대경로
+      reason: "예외 사유와 대안이 없는 이유"   # 필수
+      approved_on: 2026-12-15                # 필수 (YYYY-MM-DD)
+      expires_on: 2027-01-15                 # 필수 (그날까지 유효)
+```
+
+- 적어 두기만 해서는 적용되지 않는다. 사람이 `anvyc mcp baseline --apply` 로 확인해야 적용된다. 고치면(만료일 연장 포함) 다시 확인해야 한다. 지운 예외는 다음 기록 때 확인 없이 빠진다.
+- 일치하는 drift WARNING 도 INFO 가 된다. 만료·미확인·형식 오류는 적용하지 않고 INFO 로 알린다(Vanta 관련은 Vanta 점검, 그 밖은 drift).
+- 두 홈 설정 중 있는 파일을 하나라도 못 읽으면 예외를 하나도 적용하지 않는다. overlay 의 목록은 기본 목록을 통째로 대체한다.
+
+**기록** — `anvyc mcp baseline` 은 미리보기다. `--apply` 일 때만 쓴다. 주의 대상의 최초 발견·새 등록·켜짐 방향 변화·실행 정보 변경·`op` 의존 추가(★)나 새로 확인할 예외가 있으면 사람 확인을 거친다. 예외에 일치하는 변화도 ★ 다. 그 밖의 변화와 예외 삭제는 확인 없이 기록된다.
+
+- 사람 확인의 세 조건: 표준 입력·출력이 터미널이다. 에이전트 표시 env(`CLAUDE_CODE_CHILD_SESSION`·`CODEX_THREAD_ID`·`CODEX_TOOL_CALL_ID`·`CODEX_SANDBOX`)가 없다. 화면의 확인 코드 4글자를 그대로 입력한다(대소문자 무시). 생략 플래그는 없고, `--json` 과 함께면 묻지 않고 거부한다.
+- 종료 코드: 0 정상(미리보기 포함) · 1 저장 실패 등 · 2 원본·상태·홈 설정 읽기 실패로 기록 거부 · 3 사람 확인 실패로 기록 거부.
+- `--allow-partial` 은 읽기 실패가 있어도 기록한다. 못 읽은 파일의 등록은 이전 기록을 그대로 두고, 이전 기록이 없으면 뺀다. 홈 설정을 못 읽었으면 이전의 예외 확인 기록을 그대로 둔다.
+- 지금 안 보이는 프로젝트(폴더가 없거나, 못 열거나, `.claude.json` 에서 항목이 빠진 곳)의 `disabled_in` 도 그대로 둔다. 지운 프로젝트의 끔 기록은 남고, 같은 경로가 끔 기록 없이 다시 생기면 "켜짐 방향 변화" 로 알린다.
+- 미리보기는 표 아래에 `/mcp` 끔이 풀린 프로젝트(`다시 켜진 프로젝트`), 새로 확인할 예외, 빠질 예외, 건너뛴 경로, 못 읽은 파일을 보인다. JSON 에서는 `changes[].enabled_in` 이 풀린 프로젝트다.
+
+**보지 않는 등록 경로**: claude.ai·ChatGPT 커넥터, Claude·Codex 플러그인이 띄우는 서버(Vanta 플러그인의 켜짐만 봄), 에이전트 정의 파일의 `mcpServers`, `--mcp-config`, Claude Desktop 확장, Codex 프로필 파일, MDM·서버 배포 관리형 설정, `settings.json` 의 `mcpServers`, 실행 중인 프로세스. Cursor 의 켜고 끄기도 보지 않는다.
+
+**건너뛰는 경로**: 홈 밖과 `~/Desktop`·`~/Documents`·`~/Downloads`·`~/Library/Mobile Documents`·`/Volumes/` 아래 프로젝트는 열지 않는다. `.claude.json` 안의 local 등록은 그래도 목록에 넣는다. 보호 폴더 아래 실행 스크립트도 열지 않는다. 그 밖의 경로에서 폴더가 없는 프로젝트는 local 등록까지 뺀다. 있는지 볼 수 없는 폴더도 빼되 읽기 실패로 남긴다.
+
+**알려진 한계**
+
+- `settings.json` 이 없는 Claude 프로필은 보지 않는다.
+- `${HOME}/…` 로 적었거나 PATH 로 찾는 스크립트는 내용(`op` 호출·변경)을 보지 않는다. Vanta 여부는 이름과 명령 글자로 잡는다.
+- 원격 서버의 `headersHelper` 명령은 보지 않는다.
+- `op` 와 하위 명령 사이에 옵션이 있으면 `op` 호출로 세지 않는다(`command` 가 `op` 인 등록은 그래도 `op` 의존이다).
+- 보호 폴더 판정은 경로 글자로만 한다. 심볼릭 링크와 대소문자만 다른 경로는 알아보지 못한다.
+- 스크립트 없이 절대경로로 적은 실행 파일은 파일 전체를 해시한다. 도구를 올리면 "실행 정보 변경" 이 나온다.
+- 관리형 `managed-mcp.json` 이 있는 머신에서는 Claude 가 실제로 켜지 않는 다른 범위의 등록도 켜진 것으로 보인다(더 보고하는 쪽).
+- Claude 의 project·managed 범위에는 `/mcp` 끔을 반영하지 않는다. 끈 서버도 켜진 것으로 보일 수 있다.
+- Codex 는 사용자 설정과 신뢰한 프로젝트 루트의 `.codex/config.toml` 만 읽는다. `/etc/codex/config.toml`, 관리형 설정, 루트와 작업 폴더 사이 하위 폴더의 설정은 읽지 않는다.
+- env 값과 헤더 값만 바뀐 것은 변화로 보이지 않는다(키 이름만 비교한다). env 값이 `op://` 참조가 되어 `op` 의존이 새로 생기면 알린다.
+- 예외의 `project` 는 합친 항목에 맞춰 본다. 같은 저장소의 한 경로를 적어도 합친 항목 전체에 적용된다.
+- 기준값 파일을 형식에 맞게 직접 고치는 것은 막지 못한다.
 
 ---
 

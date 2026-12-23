@@ -244,7 +244,7 @@ anvyc doctor --only mcp-registration-drift --only vanta-local-mcp
 - 읽지 못한 설정 파일이 있으면 기록하지 않고 종료 코드 2 로 끝난다. `--allow-partial` 을 붙이면 그
   파일의 등록은 이전 기록을 그대로 두고 나머지를 기록한다.
 - 승인 예외(`~/.anvyc/anvyc.yaml` 의 `doctor.mcp_exceptions`,
-  [형식](./docs/superpowers/specs/2026-12-15-mcp-registration-baseline-design.md#8-승인-예외-설정-d7))도
+  [형식](./DESIGN.md#2710-mcp-등록-기준값과-vanta-접근-경로-점검))도
   이렇게 기록해야 적용된다. 내용을 고치면 다시 기록한다.
 - 기준값에는 env 값·실행 인자·헤더 값을 저장하지 않는다. 위치는 [§7](#7-디렉터리-구조) 참고.
 
