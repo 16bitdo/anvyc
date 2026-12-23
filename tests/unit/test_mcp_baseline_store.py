@@ -72,6 +72,8 @@ def test_paths_default_and_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         ("none", BaselineStatus.ABSENT),
         ("prev-only", BaselineStatus.VANISHED),
         ("prev-dangling-link", BaselineStatus.VANISHED),
+        ("dangling-link", BaselineStatus.CORRUPT),
+        ("dangling-link-with-prev", BaselineStatus.CORRUPT),
         ("bad-json", BaselineStatus.CORRUPT),
         ("bad-utf8", BaselineStatus.CORRUPT),
         ("utf16", BaselineStatus.CORRUPT),
@@ -94,6 +96,11 @@ def test_load_statuses(
         write_text(prev_path(p), good)
     elif setup == "prev-dangling-link":
         prev_path(p).symlink_to(tmp_path / "nowhere")
+    elif setup == "dangling-link":
+        p.symlink_to(tmp_path / "nowhere")
+    elif setup == "dangling-link-with-prev":
+        p.symlink_to(tmp_path / "nowhere")
+        write_text(prev_path(p), good)
     elif setup == "bad-json":
         p.write_text(good[:-5], encoding="utf-8")
     elif setup == "bad-utf8":
@@ -132,6 +139,9 @@ def test_load_statuses(
         {"schema": "1"},
         {"salt": ""},
         {"salt": 7},
+        # 짝 없는 서로게이트는 해시할 때 인코딩이 멈춘다
+        {"salt": "\ud800"},
+        {"salt": "é"},
         {"created_at": 7},
         {"updated_at": None},
         {"anvyc_version": 7},

@@ -82,6 +82,9 @@ def load_baseline(path: Path | None = None) -> BaselineLoad:
         try:
             mode = os.stat(target).st_mode
         except FileNotFoundError:
+            # 끊긴 링크는 없는 것이 아니라 그 자리에 못 읽을 것이 있는 것이다
+            if os.path.lexists(target):
+                return BaselineLoad(BaselineStatus.CORRUPT, None, target)
             gone = os.path.lexists(prev_path(target))
             status = BaselineStatus.VANISHED if gone else BaselineStatus.ABSENT
             return BaselineLoad(status, None, target)
@@ -139,6 +142,9 @@ def _parse(data: object) -> Baseline:
     salt = _text(data, "salt")
     if not salt:
         raise ValueError("salt: 비어 있다")
+    # 해시할 때 인코딩이 멈추지 않게 한다. 우리가 만드는 솔트는 hex 다
+    if not salt.isascii():
+        raise ValueError("salt: ASCII 가 아니다")
     entries = data.get("entries")
     if not isinstance(entries, dict):
         raise ValueError("entries: 매핑이 아니다")
