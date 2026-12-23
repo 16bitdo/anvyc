@@ -68,9 +68,10 @@ def _git_common_dir(path: str, home: Path) -> str:
     mode = os.stat(dot_git).st_mode
     if stat.S_ISDIR(mode):
         return _real(dot_git)
-    first = _read_regular(dot_git).strip()
-    target = first.removeprefix("gitdir:").strip()
-    if not first.startswith("gitdir:") or not target:
+    content = _read_regular(dot_git).strip()
+    target = content.removeprefix("gitdir:").strip()
+    # 여러 줄이면 git 도 저장소로 보지 않는다
+    if "\n" in content or not content.startswith("gitdir:") or not target:
         return path
     gitdir = Path(path) / target
     if is_skipped_project(str(gitdir), home):
@@ -82,7 +83,7 @@ def _git_common_dir(path: str, home: Path) -> str:
         common = _read_regular(gitdir / "commondir").strip()
     except FileNotFoundError:
         return _real(gitdir)
-    if not common:
+    if not common or "\n" in common:
         return path
     shared = gitdir / common
     if is_skipped_project(str(shared), home):

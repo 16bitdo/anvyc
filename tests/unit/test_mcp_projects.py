@@ -63,6 +63,15 @@ def test_main_and_linked_worktree_share_key(tmp_path: Path) -> None:
     assert project_key(str(other), home) == expected
 
 
+def test_key_is_the_real_path_of_git_folder(tmp_path: Path) -> None:
+    repo, wt = make_worktree(tmp_path)
+    home = tmp_path / "home"
+    link = home / "link"
+    link.symlink_to(repo, target_is_directory=True)
+    expected = str((repo / ".git").resolve())
+    assert project_key(str(link), home) == expected == project_key(str(wt), home)
+
+
 def test_relative_gitdir_and_absolute_commondir(tmp_path: Path) -> None:
     repo, wt = make_worktree(tmp_path)
     home = tmp_path / "home"
@@ -91,7 +100,20 @@ def test_key_fallbacks(tmp_path: Path) -> None:
     for name, text in (("nomark", "../x\n"), ("empty", "gitdir:\n")):
         folder = project(name)
         write_text(folder / ".git", text)
-        assert project_key(str(folder), home) == str(folder)
+        # 값이 빈 gitdir 를 프로젝트 폴더로 풀면 이 commondir 를 따라가게 된다
+        write_text(folder / "commondir", "../elsewhere\n")
+        assert project_key(str(folder), home) == str(folder), name
+
+    # 여러 줄짜리 `.git`·commondir 는 git 도 저장소로 보지 않는다 → 경로 그대로
+    inner = home / "gitdirs" / "multi"
+    inner.mkdir(parents=True)
+    folder = project("multigit")
+    write_text(folder / ".git", f"gitdir: {inner}\nextra\n")
+    assert project_key(str(folder), home) == str(folder)
+    folder = project("multicommon")
+    write_text(folder / ".git", f"gitdir: {inner}\n")
+    write_text(inner / "commondir", "../..\nextra\n")
+    assert project_key(str(folder), home) == str(folder)
 
     # commondir 없음(submodule) → gitdir 실제 경로. 부모 저장소와 합치지 않는다
     gitdir = home / "parent" / ".git" / "modules" / "sub"
@@ -284,6 +306,40 @@ def test_merge_unreadable_beats_only_off_states() -> None:
     for state in (State.DISABLED, State.REJECTED):
         low = entry("p", project_key="K", path="/a", state=state)
         assert merge_by_project([low, unr])[0].state is State.UNREADABLE
+
+
+@pytest.mark.parametrize("state", [State.PENDING, State.UNKNOWN])
+def test_merge_active_beats_pending_and_unknown(state: State) -> None:
+    # 앞선 경로를 낮은 상태에 둬야 경로 순서로 우연히 맞지 않는다
+    mid = entry("p", project_key="K", path="/a", state=state)
+    act = entry("p", project_key="K", path="/b", state=State.ACTIVE)
+    assert merge_by_project([mid, act])[0].state is State.ACTIVE
+    assert merge_by_project([act, mid])[0].state is State.ACTIVE
+
+
+def test_merge_exposure_outranks_reason_count() -> None:
+    act = entry("p", project_key="K", path="/b", blocked_by=("deny:command", "deny:name"))
+    off = entry("p", project_key="K", path="/a", state=State.BLOCKED, blocked_by=("deny:name",))
+    assert merge_by_project([off, act])[0].state is State.ACTIVE
+
+
+def test_merge_tie_takes_first_path_in_string_order() -> None:
+    # repr 순서로는 "/a b" 가 앞서므로 마지막 키에 기대면 틀린다
+    short = entry("p", project_key="K", path="/a", command="short")
+    spaced = entry("p", project_key="K", path="/a b", command="spaced")
+    assert merge_by_project([spaced, short])[0].command == "short"
+    assert merge_by_project([short, spaced])[0].command == "short"
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [(State.PENDING, State.UNKNOWN), (State.UNKNOWN, State.PENDING)],
+)
+def test_merge_pending_and_unknown_tie_goes_to_first_path(first: State, second: State) -> None:
+    a = entry("p", project_key="K", path="/a", state=first)
+    b = entry("p", project_key="K", path="/b", state=second)
+    assert merge_by_project([a, b])[0].state is first
+    assert merge_by_project([b, a])[0].state is first
 
 
 def test_merge_tie_prefers_fewest_reasons() -> None:
